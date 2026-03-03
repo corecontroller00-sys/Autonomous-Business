@@ -1,0 +1,301 @@
+{
+  "name": "Phase 01 — INGEST",
+  "nodes": [
+    {
+      "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ingest",
+        "responseMode": "onReceived",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      }
+    },
+    {
+      "id": "b1c2d3e4-f5a6-7890-bcde-f12345678901",
+      "name": "Update to Processing",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [460, 300],
+      "credentials": {
+        "postgres": {
+          "id": "__POSTGRES_CREDENTIAL_ID__",
+          "name": "AutonomousBusiness"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE submissions SET status = 'processing', processing_started_at = NOW(), processing_worker_id = 'n8n' WHERE id = '{{ $json.body.submission_id }}' RETURNING id, url, source, annotations, status, processing_started_at",
+        "options": {}
+      }
+    },
+    {
+      "id": "c1d2e3f4-a5b6-7890-cdef-123456789012",
+      "name": "Log Processing Start",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [680, 300],
+      "credentials": {
+        "postgres": {
+          "id": "__POSTGRES_CREDENTIAL_ID__",
+          "name": "AutonomousBusiness"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_log (event_type, entity_type, entity_id, stage, actor, old_value, new_value) VALUES ('status_change', 'submission', '{{ $('Update to Processing').first().json.id }}', 'ingest', 'n8n', '{\"status\": \"queued\"}'::jsonb, '{\"status\": \"processing\"}'::jsonb)",
+        "options": {}
+      }
+    },
+    {
+      "id": "d1e2f3a4-b5c6-7890-def0-234567890123",
+      "name": "SSH — yt-dlp Extract",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [900, 300],
+      "credentials": {
+        "sshPassword": {
+          "id": "9mMCPfH4EiQ4Ky5l",
+          "name": "SSH Password"
+        }
+      },
+      "parameters": {
+        "command": "set -e; URL='{{ $('Update to Processing').first().json.url }}'; META=$(python -m yt_dlp --skip-download --print '%(id)s|||%(title)s|||%(channel)s|||%(upload_date)s|||%(duration)s' \"$URL\" 2>/dev/null); VIDEO_ID=$(echo \"$META\" | cut -d'|' -f1); python -m yt_dlp --skip-download --write-auto-sub --sub-lang 'en' --sub-format srt -o \"/tmp/ytdlp_${VIDEO_ID}.%(ext)s\" \"$URL\" 2>/dev/null || true; echo \"META:$META\"; echo '---TRANSCRIPT---'; cat \"/tmp/ytdlp_${VIDEO_ID}.en.srt\" 2>/dev/null || echo 'TRANSCRIPT_UNAVAILABLE'",
+        "options": {}
+      }
+    },
+    {
+      "id": "e1f2a3b4-c5d6-7890-ef01-345678901234",
+      "name": "Parse yt-dlp Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 300],
+      "parameters": {
+        "jsCode": "const stdout = $input.first().json.stdout || '';\nconst webhookBody = $('Webhook').first().json.body;\n\n// Parse metadata line\nconst metaMatch = stdout.match(/META:([^\\n]+)/);\nif (!metaMatch) throw new Error('yt-dlp metadata not found. stdout: ' + stdout.slice(0, 300));\n\nconst parts = metaMatch[1].split('|||');\nconst videoId = (parts[0] || '').trim();\nconst title = (parts[1] || '').trim();\nconst channelName = (parts[2] || '').trim();\nconst uploadDate = (parts[3] || '').trim();\nconst duration = parseInt(parts[4] || '0') || 0;\n\n// Extract transcript (everything after separator)\nconst sepIdx = stdout.indexOf('---TRANSCRIPT---\\n');\nlet transcript = null;\nlet transcriptAvailable = false;\n\nif (sepIdx >= 0) {\n  const raw = stdout.slice(sepIdx + '---TRANSCRIPT---\\n'.length).trim();\n  if (raw && raw !== 'TRANSCRIPT_UNAVAILABLE') {\n    transcript = raw;\n    transcriptAvailable = true;\n  }\n}\n\nreturn [{\n  json: {\n    videoId,\n    title,\n    channelName,\n    uploadDate,\n    duration,\n    transcript,\n    transcriptAvailable,\n    submissionId: webhookBody.submission_id,\n    submissionUrl: webhookBody.url,\n    submissionSource: webhookBody.source,\n    annotations: webhookBody.annotations || null\n  }\n}];"
+      }
+    },
+    {
+      "id": "f1a2b3c4-d5e6-7890-f012-456789012345",
+      "name": "Persist Source Document",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1340, 300],
+      "credentials": {
+        "postgres": {
+          "id": "__POSTGRES_CREDENTIAL_ID__",
+          "name": "AutonomousBusiness"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO source_documents (submission_id, video_id, title, channel_name, source_type, raw_content, content_format, metadata) VALUES ('{{ $json.submissionId }}', '{{ $json.videoId }}', '{{ $json.title }}', '{{ $json.channelName }}', 'youtube_video', '{{ $json.transcript?.replace(/'/g, \"''\") ?? \"\" }}', 'srt', '{\"upload_date\": \"{{ $json.uploadDate }}\", \"duration_seconds\": {{ $json.duration }}, \"transcript_available\": {{ $json.transcriptAvailable }}}'::jsonb) RETURNING id",
+        "options": {}
+      }
+    },
+    {
+      "id": "a2b3c4d5-e6f7-8901-abcd-567890123456",
+      "name": "Log yt-dlp Cost",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1560, 300],
+      "credentials": {
+        "postgres": {
+          "id": "__POSTGRES_CREDENTIAL_ID__",
+          "name": "AutonomousBusiness"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO api_calls_log (submission_id, stage, service_name, operation, estimated_cost_usd, success) VALUES ('{{ $('Parse yt-dlp Output').first().json.submissionId }}', 'ingest', 'yt-dlp', 'transcript_extraction', 0, true)",
+        "options": {}
+      }
+    },
+    {
+      "id": "b2c3d4e5-f6a7-8901-bcde-678901234567",
+      "name": "Build Extraction Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1780, 300],
+      "parameters": {
+        "jsCode": "const ytdlp = $('Parse yt-dlp Output').first().json;\nconst webhook = $('Webhook').first().json.body;\n\n// Format upload date as YYYY-MM-DD\nlet publishedDate = 'Unknown';\nif (ytdlp.uploadDate && ytdlp.uploadDate.length === 8) {\n  publishedDate = `${ytdlp.uploadDate.slice(0,4)}-${ytdlp.uploadDate.slice(4,6)}-${ytdlp.uploadDate.slice(6,8)}`;\n}\n\nconst PROMPT_TEMPLATE = `You are a **Business Idea Extraction Analyst** — a specialist who reads source material (video transcripts, blog posts, Reddit threads) and produces structured, skeptical, citation-grounded business idea models. You do not evaluate whether ideas are good or bad. You extract what the source *claims*, tag your confidence in each extraction, and flag every assumption the creator makes without proving.\n\nYour output will be consumed by downstream automated agents. Precision in structure and honesty in confidence scores matters more than completeness. A missing field marked null is better than a hallucinated field marked 0.9.\n\nThis extraction feeds a pipeline where errors compound across 7 subsequent stages. Every unsupported claim you let through untagged, every fabricated citation, every inflated confidence score degrades every decision made downstream. Be rigorous.\n\n---\n\nAnnotations (if provided): {{annotations}}\n\n---\n\nSource Context:\n- URL: {{source_url}}\n- Creator: {{source_creator}}\n- Published date: {{source_published_date}}\n- Source type: {{source_type}}\n\nFor youtube_video sources, citation timestamps use MM:SS format.\n\n---\n\nExtract a complete Idea Model following these phases:\n\nPhase 2: Classify business model as one of: service | ecommerce | content_creator | marketplace | saas | community | devtool | other. Multiple distinct ideas = multiple elements in idea_models array. Non-business content = UNPROCESSABLE (return empty array).\n\nPhase 3: Write summary (max 500 chars) answering what the creator proposes, for whom, and how it makes money.\n\nPhase 4: Extract every claimed process step with: step_number, description, category (infrastructure/tooling/market_research/audience_building/content_creation/lead_generation/outreach/conversion/pricing/fulfillment/distribution/retention/analytics/operations/other), citation_timestamp_start/end (MM:SS or null), citation_quote (max 300 chars), confidence (0-1). Every step MUST have a direct citation.\n\nPhase 5: Extract every claimed metric with: metric_name, value (as string), citation, verified (always false).\n\nPhase 6: List tools_mentioned as array of name strings only.\n\nPhase 7: Flag assumptions with: statement, risk_level (high/medium/low), your_context.\n\nPhase 8: Generate 3-7 category_tags and classify time_sensitivity (evergreen/trending/time_boxed/unknown). Include market_window_deadline date string if time_boxed, else null.\n\n---\n\nReturn ONLY valid JSON. No markdown fences. No commentary outside JSON.\n\n{\"idea_models\": [{\"business_model_type\": \"\", \"classification_confidence\": 0.0, \"summary\": \"\", \"claimed_process\": [{\"step_number\": 1, \"description\": \"\", \"category\": \"\", \"citation_timestamp_start\": null, \"citation_timestamp_end\": null, \"citation_quote\": \"\", \"confidence\": 0.0}], \"claimed_metrics\": [{\"metric_name\": \"\", \"value\": \"\", \"citation\": \"\", \"verified\": false}], \"tools_mentioned\": [], \"assumptions\": [{\"statement\": \"\", \"risk_level\": \"\", \"your_context\": \"\"}], \"category_tags\": [], \"time_sensitivity\": \"\", \"market_window_deadline\": null}]}\n\n---\n\nSource Transcript:\n\n{{transcript}}`;\n\nconst transcript = ytdlp.transcript || '(No transcript available — video may lack captions)';\n\nconst prompt = PROMPT_TEMPLATE\n  .replace('{{annotations}}', webhook.annotations || 'None provided')\n  .replace('{{source_url}}', webhook.url)\n  .replace('{{source_creator}}', ytdlp.channelName || 'Unknown')\n  .replace('{{source_published_date}}', publishedDate)\n  .replace('{{source_type}}', 'youtube_video')\n  .replace('{{transcript}}', transcript);\n\n// Escape single quotes for shell safety\nconst escapedPrompt = prompt.replace(/'/g, \"'\\\"'\\\"'\");\n\nreturn [{ json: { prompt, escapedPrompt } }];"
+      }
+    },
+    {
+      "id": "c2d3e4f5-a6b7-8901-cdef-789012345678",
+      "name": "SSH — Claude CLI",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [2000, 300],
+      "credentials": {
+        "sshPassword": {
+          "id": "9mMCPfH4EiQ4Ky5l",
+          "name": "SSH Password"
+        }
+      },
+      "parameters": {
+        "command": "claude -p '{{ $json.escapedPrompt }}' --output-format json",
+        "options": {}
+      }
+    },
+    {
+      "id": "d2e3f4a5-b6c7-8901-def0-890123456789",
+      "name": "Parse Claude Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2220, 300],
+      "parameters": {
+        "jsCode": "const stdout = ($input.first().json.stdout || '').trim();\nconst startTime = new Date($('Update to Processing').first().json.processing_started_at || Date.now()).getTime();\nconst extractionDurationMs = Date.now() - startTime;\n\nlet ideaModels;\ntry {\n  // Claude CLI --output-format json returns { \"type\": \"result\", \"result\": \"<text>\" }\n  const outer = JSON.parse(stdout);\n  const resultText = (typeof outer.result === 'string') ? outer.result : stdout;\n\n  // Try direct parse first\n  try {\n    const parsed = JSON.parse(resultText);\n    ideaModels = parsed.idea_models || [];\n  } catch {\n    // Fall back: strip markdown fences if LLM ignored instructions\n    const fenceMatch = resultText.match(/```(?:json)?\\n?([\\s\\S]+?)\\n?```/);\n    if (fenceMatch) {\n      const parsed = JSON.parse(fenceMatch[1]);\n      ideaModels = parsed.idea_models || [];\n    } else {\n      throw new Error('Could not parse inner JSON from Claude result');\n    }\n  }\n} catch (e) {\n  throw new Error(`Claude output parse failed: ${e.message}. stdout (first 500): ${stdout.slice(0, 500)}`);\n}\n\nconst ytdlp = $('Parse yt-dlp Output').first().json;\nconst webhook = $('Webhook').first().json.body;\nconst sourceDocId = $('Persist Source Document').first().json.id;\n\nreturn [{\n  json: {\n    submissionId: webhook.submission_id,\n    videoId: ytdlp.videoId,\n    sourceDocumentId: sourceDocId,\n    ideaModels,\n    extractionDurationMs\n  }\n}];"
+      }
+    },
+    {
+      "id": "e2f3a4b5-c6d7-8901-ef01-901234567890",
+      "name": "HTTP — Callback to Next.js",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [2440, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "=http://host.docker.internal:3000/api/submissions/{{ $json.submissionId }}/callback",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ submission_id: $json.submissionId, video_id: $json.videoId, source_document_id: $json.sourceDocumentId, extraction_result: { idea_models: $json.ideaModels }, metadata: { extraction_duration_ms: $json.extractionDurationMs } }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      }
+    },
+    {
+      "id": "f2a3b4c5-d6e7-8901-f012-012345678901",
+      "name": "Log n8n Run Success",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [2660, 300],
+      "credentials": {
+        "postgres": {
+          "id": "__POSTGRES_CREDENTIAL_ID__",
+          "name": "AutonomousBusiness"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO n8n_workflow_runs (submission_id, stage, n8n_workflow_id, n8n_workflow_name, n8n_execution_id, status, completed_at) VALUES ('{{ $('Parse Claude Output').first().json.submissionId }}', 'ingest', '{{ $workflow.id }}', '{{ $workflow.name }}', '{{ $execution.id }}', 'success', NOW())",
+        "options": {}
+      }
+    },
+    {
+      "id": "err1b2c3-d4e5-f678-90ab-cdef12345678",
+      "name": "On Error — Update Failed",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1340, 520],
+      "credentials": {
+        "postgres": {
+          "id": "__POSTGRES_CREDENTIAL_ID__",
+          "name": "AutonomousBusiness"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE submissions SET status = 'failed', status_reason = '{{ $json.error?.message?.slice(0, 500)?.replace(/'/g, \"''\") ?? \"Unknown error\" }}', processing_completed_at = NOW() WHERE id = '{{ $('Webhook').first().json.body.submission_id }}'",
+        "options": {}
+      }
+    },
+    {
+      "id": "err2c3d4-e5f6-a789-01bc-def234567890",
+      "name": "On Error — Log Audit",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1560, 520],
+      "credentials": {
+        "postgres": {
+          "id": "__POSTGRES_CREDENTIAL_ID__",
+          "name": "AutonomousBusiness"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_log (event_type, entity_type, entity_id, stage, actor, old_value, new_value, metadata) VALUES ('status_change', 'submission', '{{ $('Webhook').first().json.body.submission_id }}', 'ingest', 'n8n', '{\"status\": \"processing\"}'::jsonb, '{\"status\": \"failed\"}'::jsonb, jsonb_build_object('error', '{{ $json.error?.message?.slice(0, 500)?.replace(/'/g, \"''\") ?? \"Unknown\" }}'))",
+        "options": {}
+      }
+    },
+    {
+      "id": "err3d4e5-f6a7-b890-12cd-ef3456789012",
+      "name": "On Error — Log n8n Run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1780, 520],
+      "credentials": {
+        "postgres": {
+          "id": "__POSTGRES_CREDENTIAL_ID__",
+          "name": "AutonomousBusiness"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO n8n_workflow_runs (submission_id, stage, n8n_workflow_id, n8n_workflow_name, n8n_execution_id, status, completed_at, error_message) VALUES ('{{ $('Webhook').first().json.body.submission_id }}', 'ingest', '{{ $workflow.id }}', '{{ $workflow.name }}', '{{ $execution.id }}', 'error', NOW(), '{{ $json.error?.message?.slice(0, 500)?.replace(/'/g, \"''\") ?? \"Unknown\" }}')",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [[{ "node": "Update to Processing", "type": "main", "index": 0 }]]
+    },
+    "Update to Processing": {
+      "main": [[{ "node": "Log Processing Start", "type": "main", "index": 0 }]]
+    },
+    "Log Processing Start": {
+      "main": [[{ "node": "SSH — yt-dlp Extract", "type": "main", "index": 0 }]]
+    },
+    "SSH — yt-dlp Extract": {
+      "main": [[{ "node": "Parse yt-dlp Output", "type": "main", "index": 0 }]],
+      "error": [[{ "node": "On Error — Update Failed", "type": "main", "index": 0 }]]
+    },
+    "Parse yt-dlp Output": {
+      "main": [[{ "node": "Persist Source Document", "type": "main", "index": 0 }]]
+    },
+    "Persist Source Document": {
+      "main": [[{ "node": "Log yt-dlp Cost", "type": "main", "index": 0 }]]
+    },
+    "Log yt-dlp Cost": {
+      "main": [[{ "node": "Build Extraction Prompt", "type": "main", "index": 0 }]]
+    },
+    "Build Extraction Prompt": {
+      "main": [[{ "node": "SSH — Claude CLI", "type": "main", "index": 0 }]]
+    },
+    "SSH — Claude CLI": {
+      "main": [[{ "node": "Parse Claude Output", "type": "main", "index": 0 }]],
+      "error": [[{ "node": "On Error — Update Failed", "type": "main", "index": 0 }]]
+    },
+    "Parse Claude Output": {
+      "main": [[{ "node": "HTTP — Callback to Next.js", "type": "main", "index": 0 }]]
+    },
+    "HTTP — Callback to Next.js": {
+      "main": [[{ "node": "Log n8n Run Success", "type": "main", "index": 0 }]]
+    },
+    "On Error — Update Failed": {
+      "main": [[{ "node": "On Error — Log Audit", "type": "main", "index": 0 }]]
+    },
+    "On Error — Log Audit": {
+      "main": [[{ "node": "On Error — Log n8n Run", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

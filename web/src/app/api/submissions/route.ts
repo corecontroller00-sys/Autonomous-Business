@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { eq, and, inArray, desc, sql } from 'drizzle-orm';
 import { db } from '@/lib/db/connection';
-import { submissions } from '@/lib/db/schema';
+import { submissions, ideaModels } from '@/lib/db/schema';
 import { submissionInputSchema } from '@/lib/schemas/submission';
 import { apiError } from '@/lib/api/errors';
 import { isSupportedUrl, checkYouTubeReachability } from '@/lib/api/url-validation';
@@ -117,6 +117,12 @@ export async function GET(req: NextRequest) {
     ? eq(submissions.status, status as (typeof submissions.status.enumValues)[number])
     : undefined;
 
+  const ideaCountSq = db
+    .select({ submissionId: ideaModels.submissionId, count: sql<number>`count(*)::int`.as('count') })
+    .from(ideaModels)
+    .groupBy(ideaModels.submissionId)
+    .as('idea_counts');
+
   const rows = await db
     .select({
       id: submissions.id,
@@ -125,8 +131,10 @@ export async function GET(req: NextRequest) {
       status: submissions.status,
       submittedAt: submissions.submittedAt,
       retryCount: submissions.retryCount,
+      idea_count: sql<number>`coalesce(${ideaCountSq.count}, 0)`,
     })
     .from(submissions)
+    .leftJoin(ideaCountSq, eq(submissions.id, ideaCountSq.submissionId))
     .where(where)
     .orderBy(desc(submissions.submittedAt))
     .limit(limit)
@@ -137,5 +145,5 @@ export async function GET(req: NextRequest) {
     .from(submissions)
     .where(where);
 
-  return Response.json({ data: rows, total, limit, offset });
+  return Response.json({ data: rows, pagination: { total, limit, offset } });
 }
