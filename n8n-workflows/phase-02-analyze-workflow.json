@@ -49,7 +49,7 @@
       },
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT im.id, im.summary, im.business_model_type, im.classification_confidence, im.time_sensitivity, bmt.framework_variant, COALESCE((SELECT json_agg(json_build_object('step_number', cps.step_number, 'description', cps.description, 'category', cps.category, 'confidence', cps.confidence) ORDER BY cps.step_number) FROM claimed_process_steps cps WHERE cps.idea_model_id = im.id), '[]') AS claimed_steps, COALESCE((SELECT json_agg(json_build_object('metric_name', cm.metric_name, 'value', cm.value, 'citation', cm.citation)) FROM claimed_metrics cm WHERE cm.idea_model_id = im.id), '[]') AS claimed_metrics, COALESCE((SELECT json_agg(tm.tool_name) FROM tools_mentioned tm WHERE tm.idea_model_id = im.id), '[]') AS tools, COALESCE((SELECT json_agg(json_build_object('statement', a.statement, 'risk_level', a.risk_level, 'your_context', a.your_context)) FROM assumptions a WHERE a.idea_model_id = im.id), '[]') AS assumptions, COALESCE((SELECT json_agg(ct.tag) FROM category_tags ct WHERE ct.idea_model_id = im.id), '[]') AS tags FROM idea_models im JOIN business_model_types bmt ON bmt.id = im.business_model_type WHERE im.id = '{{ $json.body.idea_model_id }}'",
+        "query": "SELECT im.id, im.summary, im.business_model_type, im.classification_confidence, im.time_sensitivity, bmt.framework_variant, COALESCE((SELECT json_agg(json_build_object('step_number', cps.step_number, 'description', cps.description, 'category', cps.category, 'confidence', cps.confidence) ORDER BY cps.step_number) FROM claimed_process_steps cps WHERE cps.idea_model_id = im.id), '[]') AS claimed_steps, COALESCE((SELECT json_agg(json_build_object('metric_name', cm.metric_name, 'value', cm.value, 'citation', cm.citation)) FROM claimed_metrics cm WHERE cm.idea_model_id = im.id), '[]') AS claimed_metrics, COALESCE((SELECT json_agg(tm.tool_name) FROM tools_mentioned tm WHERE tm.idea_model_id = im.id), '[]') AS tools, COALESCE((SELECT json_agg(json_build_object('statement', a.statement, 'risk_level', a.risk_level, 'your_context', a.your_context)) FROM assumptions a WHERE a.idea_model_id = im.id), '[]') AS assumptions, COALESCE((SELECT json_agg(ct.tag) FROM category_tags ct WHERE ct.idea_model_id = im.id), '[]') AS tags FROM idea_models im JOIN business_model_types bmt ON bmt.id = im.business_model_type WHERE im.id = '{{ $('Webhook — Analyze').first().json.body.idea_model_id }}'",
         "options": {}
       }
     },
@@ -70,7 +70,7 @@
       "typeVersion": 1,
       "position": [1120, 300],
       "parameters": {
-        "command": "echo '{{ $json.prompt_base64 }}' | base64 -d > /data/shared/analyze_prompt_{{ $json.idea_model_id }}.txt && echo 'OK'"
+        "command": "={{ \"echo '\" + $json.prompt_base64 + \"' | base64 -d > /data/shared/analyze_prompt_\" + $json.idea_model_id + \".txt\" }}"
       }
     },
     {
@@ -155,7 +155,7 @@
       },
       "parameters": {
         "operation": "executeQuery",
-        "query": "UPDATE idea_models SET analyze_status = 'failed', analyze_status_reason = 'n8n workflow error', analyze_completed_at = NOW() WHERE id = '{{ $json.body.idea_model_id }}' AND analyze_status = 'processing'",
+        "query": "UPDATE idea_models SET analyze_status = 'failed', analyze_status_reason = 'n8n workflow error', analyze_completed_at = NOW() WHERE id = '{{ $('Webhook — Analyze').first().json.body.idea_model_id }}' AND analyze_status = 'processing'",
         "options": {}
       }
     },
@@ -173,7 +173,7 @@
       },
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO audit_log (event_type, entity_type, entity_id, stage, actor, old_value, new_value, metadata) VALUES ('analyze_error', 'idea_model', '{{ $json.body.idea_model_id }}', 'analyze', 'n8n', '{\"analyzeStatus\": \"processing\"}'::jsonb, '{\"analyzeStatus\": \"failed\"}'::jsonb, '{\"execution_id\": \"{{ $execution.id }}\"}'::jsonb)",
+        "query": "INSERT INTO audit_log (event_type, entity_type, entity_id, stage, actor, old_value, new_value, metadata) VALUES ('analyze_error', 'idea_model', '{{ $('Webhook — Analyze').first().json.body.idea_model_id }}', 'analyze', 'n8n', '{\"analyzeStatus\": \"processing\"}'::jsonb, '{\"analyzeStatus\": \"failed\"}'::jsonb, '{\"execution_id\": \"{{ $execution.id }}\"}'::jsonb)",
         "options": {}
       }
     },
@@ -191,7 +191,7 @@
       },
       "parameters": {
         "operation": "executeQuery",
-        "query": "INSERT INTO n8n_workflow_runs (idea_model_id, stage, n8n_workflow_id, n8n_workflow_name, n8n_execution_id, status, error_message, completed_at) VALUES ('{{ $json.body.idea_model_id }}', 'analyze', '{{ $workflow.id }}', 'Phase 02 — ANALYZE', '{{ $execution.id }}', 'error', 'Workflow execution error', NOW())",
+        "query": "INSERT INTO n8n_workflow_runs (idea_model_id, stage, n8n_workflow_id, n8n_workflow_name, n8n_execution_id, status, error_message, completed_at) VALUES ('{{ $('Webhook — Analyze').first().json.body.idea_model_id }}', 'analyze', '{{ $workflow.id }}', 'Phase 02 — ANALYZE', '{{ $execution.id }}', 'error', 'Workflow execution error', NOW())",
         "options": {}
       }
     }
