@@ -8,6 +8,13 @@
       "when": 1772477839688,
       "tag": "0000_pink_loners",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1772652910436,
+      "tag": "0001_stiff_emma_frost",
+      "breakpoints": true
     }
   ]
 }

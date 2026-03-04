@@ -6,8 +6,15 @@ import {
   riskLevelEnum,
   sourceTypeEnum,
   pipelineStageEnum,
+  analyzeStatusEnum,
+  gapResearchabilityEnum,
+  gapStatusEnum,
+  gapAddedByEnum,
   submissions,
   ideaModels,
+  gapReports,
+  gaps,
+  gapDependencies,
 } from '../schema';
 
 describe('Drizzle schema smoke tests', () => {
@@ -77,5 +84,72 @@ describe('Drizzle schema smoke tests', () => {
     expect(confidenceSchema.safeParse(0.85).success).toBe(true);
     expect(confidenceSchema.safeParse(1.5).success).toBe(false);
     expect(confidenceSchema.safeParse(-0.1).success).toBe(false);
+  });
+
+  // Phase 02 ANALYZE schema tests
+  it('analyze_status enum has all required values', () => {
+    const values = analyzeStatusEnum.enumValues;
+    expect(values).toEqual(['pending', 'queued', 'processing', 'completed', 'failed']);
+  });
+
+  it('gap_researchability enum has all required values', () => {
+    const values = gapResearchabilityEnum.enumValues;
+    expect(values).toEqual(['high', 'medium', 'low', 'experiment_only']);
+  });
+
+  it('gap_status enum has all required values', () => {
+    const values = gapStatusEnum.enumValues;
+    expect(values).toEqual([
+      'open',
+      'researched',
+      'partially_researched',
+      'resolved',
+      'unresolvable',
+      'requires_experimentation',
+    ]);
+  });
+
+  it('gap_added_by enum has agent_2 and agent_7', () => {
+    expect(gapAddedByEnum.enumValues).toEqual(['agent_2', 'agent_7']);
+  });
+
+  it('idea_models table has Phase 02 analyze columns', () => {
+    const cols = Object.keys(ideaModels);
+    expect(cols).toContain('pipelineStage');
+    expect(cols).toContain('analyzeStatus');
+    expect(cols).toContain('analyzeStartedAt');
+    expect(cols).toContain('analyzeWorkerId');
+    expect(cols).toContain('analyzeCompletedAt');
+    expect(cols).toContain('analyzeRetryCount');
+    expect(cols).toContain('analyzeStatusReason');
+  });
+
+  it('gap_reports table has required columns', () => {
+    const cols = Object.keys(gapReports);
+    expect(cols).toContain('id');
+    expect(cols).toContain('ideaModelId');
+    expect(cols).toContain('frameworkVariant');
+    expect(cols).toContain('completenessScore');
+    expect(cols).toContain('iteration');
+    expect(cols).toContain('analysisNotes');
+  });
+
+  it('gaps table has required columns', () => {
+    const cols = Object.keys(gaps);
+    expect(cols).toContain('id');
+    expect(cols).toContain('gapReportId');
+    expect(cols).toContain('stage');
+    expect(cols).toContain('description');
+    expect(cols).toContain('severity');
+    expect(cols).toContain('researchability');
+    expect(cols).toContain('status');
+    expect(cols).toContain('addedBy');
+  });
+
+  it('gap_dependencies table has required columns', () => {
+    const cols = Object.keys(gapDependencies);
+    expect(cols).toContain('id');
+    expect(cols).toContain('gapId');
+    expect(cols).toContain('dependsOnGapId');
   });
 });

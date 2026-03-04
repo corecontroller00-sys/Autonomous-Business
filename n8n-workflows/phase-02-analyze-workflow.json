@@ -1,0 +1,257 @@
+{
+  "name": "Phase 02 — ANALYZE",
+  "nodes": [
+    {
+      "id": "a1000000-0000-0000-0000-000000000001",
+      "name": "Webhook — Analyze",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "analyze",
+      "parameters": {
+        "path": "analyze",
+        "httpMethod": "POST",
+        "responseMode": "onReceived",
+        "options": {
+          "rawBody": false
+        }
+      }
+    },
+    {
+      "id": "a1000000-0000-0000-0000-000000000002",
+      "name": "Update — Processing",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [460, 300],
+      "credentials": {
+        "postgres": {
+          "id": "__POSTGRES_CREDENTIAL_ID__",
+          "name": "AutonomousBusiness"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE idea_models SET analyze_status = 'processing', analyze_started_at = NOW(), analyze_worker_id = 'n8n' WHERE id = '{{ $json.body.idea_model_id }}' RETURNING id, business_model_type, summary",
+        "options": {}
+      }
+    },
+    {
+      "id": "a1000000-0000-0000-0000-000000000003",
+      "name": "Fetch IdeaModel + Children",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [680, 300],
+      "credentials": {
+        "postgres": {
+          "id": "__POSTGRES_CREDENTIAL_ID__",
+          "name": "AutonomousBusiness"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT im.id, im.summary, im.business_model_type, im.classification_confidence, im.time_sensitivity, bmt.framework_variant, COALESCE((SELECT json_agg(json_build_object('step_number', cps.step_number, 'description', cps.description, 'category', cps.category, 'confidence', cps.confidence) ORDER BY cps.step_number) FROM claimed_process_steps cps WHERE cps.idea_model_id = im.id), '[]') AS claimed_steps, COALESCE((SELECT json_agg(json_build_object('metric_name', cm.metric_name, 'value', cm.value, 'citation', cm.citation)) FROM claimed_metrics cm WHERE cm.idea_model_id = im.id), '[]') AS claimed_metrics, COALESCE((SELECT json_agg(tm.tool_name) FROM tools_mentioned tm WHERE tm.idea_model_id = im.id), '[]') AS tools, COALESCE((SELECT json_agg(json_build_object('statement', a.statement, 'risk_level', a.risk_level, 'your_context', a.your_context)) FROM assumptions a WHERE a.idea_model_id = im.id), '[]') AS assumptions, COALESCE((SELECT json_agg(ct.tag) FROM category_tags ct WHERE ct.idea_model_id = im.id), '[]') AS tags FROM idea_models im JOIN business_model_types bmt ON bmt.id = im.business_model_type WHERE im.id = '{{ $json.body.idea_model_id }}'",
+        "options": {}
+      }
+    },
+    {
+      "id": "a1000000-0000-0000-0000-000000000004",
+      "name": "Build Analysis Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300],
+      "parameters": {
+        "jsCode": "const data = $('Fetch IdeaModel + Children').first().json;\n\nconst steps = typeof data.claimed_steps === 'string' ? JSON.parse(data.claimed_steps) : data.claimed_steps;\nconst metrics = typeof data.claimed_metrics === 'string' ? JSON.parse(data.claimed_metrics) : data.claimed_metrics;\nconst tools = typeof data.tools === 'string' ? JSON.parse(data.tools) : data.tools;\nconst assumptions = typeof data.assumptions === 'string' ? JSON.parse(data.assumptions) : data.assumptions;\nconst tags = typeof data.tags === 'string' ? JSON.parse(data.tags) : data.tags;\n\n// Format sections\nconst stepsText = steps.length === 0\n  ? 'No process steps were extracted from the source.'\n  : steps.map(s => `${s.step_number}. [${s.category}] ${s.description} (confidence: ${s.confidence})`).join('\\n');\n\nconst metricsText = metrics.length === 0\n  ? 'No metrics were extracted from the source.'\n  : metrics.map(m => `- **${m.metric_name}**: ${m.value} — \"${m.citation}\"`).join('\\n');\n\nconst toolsText = tools.length === 0\n  ? 'No specific tools were mentioned.'\n  : tools.join(', ');\n\nconst assumptionsText = assumptions.length === 0\n  ? 'No assumptions were flagged during extraction.'\n  : assumptions.map(a => `- [${a.risk_level.toUpperCase()}] ${a.statement} — Context: ${a.your_context}`).join('\\n');\n\nconst tagsText = tags.length === 0 ? 'No tags assigned.' : tags.join(', ');\n\n// Build the prompt (simplified inline version — framework stages are embedded)\nconst prompt = `You are a Business Gap Analysis Agent. Evaluate this business idea against its reference framework.\n\n## Idea Model Summary\n\n${data.summary}\n\n**Business Model Type:** ${data.business_model_type}\n**Framework Variant:** ${data.framework_variant}\n\n## Claimed Process Steps\n\n${stepsText}\n\n## Claimed Metrics\n\n${metricsText}\n\n## Tools Mentioned\n\n${toolsText}\n\n## Assumptions Already Identified\n\n${assumptionsText}\n\n## Category Tags\n\n${tagsText}\n\n## Gap Severity Scoring Rubric\n\n| Score | Level | Definition |\n|-------|-------|------------|\n| 5 | Blocking | Cannot proceed without resolving |\n| 4 | Critical | Can start but will fail at this step |\n| 3 | Degrading | Significantly impaired execution |\n| 2 | Suboptimal | Reduces quality but doesn't block |\n| 1 | Cosmetic | Minimal impact |\n\n## Gap Researchability Scoring\n\n| Level | Definition |\n|-------|------------|\n| high | Specific, well-documented; high confidence research |\n| medium | Addressable via multiple sources |\n| low | Niche or context-dependent |\n| experiment_only | Cannot research; must test |\n\nIdentify all gaps. For each gap, specify: stage, description (max 500 chars), severity (1-5), researchability (high/medium/low/experiment_only), and dependencies (0-based indices). Also provide a completeness_score (0.0-1.0).\n\nReturn ONLY a JSON object (no markdown fences):\n{\"gaps\": [{\"stage\": \"\", \"description\": \"\", \"severity\": 5, \"researchability\": \"high\", \"dependencies\": []}], \"completeness_score\": 0.35, \"analysis_notes\": \"\"}`;\n\nconst encoded = Buffer.from(prompt).toString('base64');\n\nreturn [{\n  json: {\n    idea_model_id: data.id,\n    framework_variant: data.framework_variant,\n    prompt_base64: encoded\n  }\n}];"
+      }
+    },
+    {
+      "id": "a1000000-0000-0000-0000-000000000005",
+      "name": "Write Prompt File",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [1120, 300],
+      "parameters": {
+        "command": "echo '{{ $json.prompt_base64 }}' | base64 -d > /data/shared/analyze_prompt_{{ $json.idea_model_id }}.txt && echo 'OK'"
+      }
+    },
+    {
+      "id": "a1000000-0000-0000-0000-000000000006",
+      "name": "SSH — Claude CLI Gap Analysis",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [1340, 300],
+      "credentials": {
+        "sshPassword": {
+          "id": "9mMCPfH4EiQ4Ky5l",
+          "name": "Host SSH"
+        }
+      },
+      "parameters": {
+        "command": "/c/scripts/claude-extract.sh /c/host-n8n-supabase/shared/analyze_prompt_{{ $('Build Analysis Prompt').first().json.idea_model_id }}.txt",
+        "options": {}
+      }
+    },
+    {
+      "id": "a1000000-0000-0000-0000-000000000007",
+      "name": "Parse Claude Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 300],
+      "parameters": {
+        "jsCode": "const stdout = $('SSH — Claude CLI Gap Analysis').first().json.stdout || '';\nconst ideaModelId = $('Build Analysis Prompt').first().json.idea_model_id;\nconst frameworkVariant = $('Build Analysis Prompt').first().json.framework_variant;\n\n// Extract JSON from Claude output (may contain preamble text)\nlet jsonStr = stdout;\nconst jsonStart = stdout.indexOf('{');\nconst jsonEnd = stdout.lastIndexOf('}');\nif (jsonStart >= 0 && jsonEnd > jsonStart) {\n  jsonStr = stdout.substring(jsonStart, jsonEnd + 1);\n}\n\n// Truncate if too long (safety)\nif (jsonStr.length > 50000) {\n  jsonStr = jsonStr.substring(0, 50000);\n}\n\ntry {\n  const parsed = JSON.parse(jsonStr);\n  return [{\n    json: {\n      idea_model_id: ideaModelId,\n      framework_variant: frameworkVariant,\n      gap_analysis_result: parsed,\n      raw_length: stdout.length\n    }\n  }];\n} catch (e) {\n  return [{\n    json: {\n      idea_model_id: ideaModelId,\n      error: true,\n      error_message: `Failed to parse Claude output as JSON: ${e.message}. Raw length: ${stdout.length}`,\n      raw_output_preview: stdout.substring(0, 500)\n    }\n  }];\n}"
+      }
+    },
+    {
+      "id": "a1000000-0000-0000-0000-000000000008",
+      "name": "HTTP — Callback to Next.js",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1780, 300],
+      "parameters": {
+        "method": "POST",
+        "url": "=http://host.docker.internal:3000/api/idea-models/{{ $json.idea_model_id }}/analyze/callback",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 30000
+        }
+      }
+    },
+    {
+      "id": "a1000000-0000-0000-0000-000000000009",
+      "name": "Log n8n Run Success",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [2000, 300],
+      "credentials": {
+        "postgres": {
+          "id": "__POSTGRES_CREDENTIAL_ID__",
+          "name": "AutonomousBusiness"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO n8n_workflow_runs (idea_model_id, stage, n8n_workflow_id, n8n_workflow_name, n8n_execution_id, status, completed_at) VALUES ('{{ $('Build Analysis Prompt').first().json.idea_model_id }}', 'analyze', '{{ $workflow.id }}', 'Phase 02 — ANALYZE', '{{ $execution.id }}', 'success', NOW())",
+        "options": {}
+      }
+    },
+    {
+      "id": "a1000000-0000-0000-0000-00000000000a",
+      "name": "On Error — Update Failed",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1340, 540],
+      "credentials": {
+        "postgres": {
+          "id": "__POSTGRES_CREDENTIAL_ID__",
+          "name": "AutonomousBusiness"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE idea_models SET analyze_status = 'failed', analyze_status_reason = 'n8n workflow error', analyze_completed_at = NOW() WHERE id = '{{ $json.body.idea_model_id }}' AND analyze_status = 'processing'",
+        "options": {}
+      }
+    },
+    {
+      "id": "a1000000-0000-0000-0000-00000000000b",
+      "name": "On Error — Log Audit",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1560, 540],
+      "credentials": {
+        "postgres": {
+          "id": "__POSTGRES_CREDENTIAL_ID__",
+          "name": "AutonomousBusiness"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_log (event_type, entity_type, entity_id, stage, actor, old_value, new_value, metadata) VALUES ('analyze_error', 'idea_model', '{{ $json.body.idea_model_id }}', 'analyze', 'n8n', '{\"analyzeStatus\": \"processing\"}'::jsonb, '{\"analyzeStatus\": \"failed\"}'::jsonb, '{\"execution_id\": \"{{ $execution.id }}\"}'::jsonb)",
+        "options": {}
+      }
+    },
+    {
+      "id": "a1000000-0000-0000-0000-00000000000c",
+      "name": "On Error — Log n8n Run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1780, 540],
+      "credentials": {
+        "postgres": {
+          "id": "__POSTGRES_CREDENTIAL_ID__",
+          "name": "AutonomousBusiness"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO n8n_workflow_runs (idea_model_id, stage, n8n_workflow_id, n8n_workflow_name, n8n_execution_id, status, error_message, completed_at) VALUES ('{{ $json.body.idea_model_id }}', 'analyze', '{{ $workflow.id }}', 'Phase 02 — ANALYZE', '{{ $execution.id }}', 'error', 'Workflow execution error', NOW())",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Webhook — Analyze": {
+      "main": [
+        [{ "node": "Update — Processing", "type": "main", "index": 0 }]
+      ]
+    },
+    "Update — Processing": {
+      "main": [
+        [{ "node": "Fetch IdeaModel + Children", "type": "main", "index": 0 }]
+      ]
+    },
+    "Fetch IdeaModel + Children": {
+      "main": [
+        [{ "node": "Build Analysis Prompt", "type": "main", "index": 0 }]
+      ]
+    },
+    "Build Analysis Prompt": {
+      "main": [
+        [{ "node": "Write Prompt File", "type": "main", "index": 0 }]
+      ]
+    },
+    "Write Prompt File": {
+      "main": [
+        [{ "node": "SSH — Claude CLI Gap Analysis", "type": "main", "index": 0 }]
+      ]
+    },
+    "SSH — Claude CLI Gap Analysis": {
+      "main": [
+        [{ "node": "Parse Claude Output", "type": "main", "index": 0 }]
+      ]
+    },
+    "Parse Claude Output": {
+      "main": [
+        [{ "node": "HTTP — Callback to Next.js", "type": "main", "index": 0 }]
+      ]
+    },
+    "HTTP — Callback to Next.js": {
+      "main": [
+        [{ "node": "Log n8n Run Success", "type": "main", "index": 0 }]
+      ]
+    },
+    "On Error — Update Failed": {
+      "main": [
+        [{ "node": "On Error — Log Audit", "type": "main", "index": 0 }]
+      ]
+    },
+    "On Error — Log Audit": {
+      "main": [
+        [{ "node": "On Error — Log n8n Run", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": ""
+  },
+  "active": false,
+  "pinData": {}
+}

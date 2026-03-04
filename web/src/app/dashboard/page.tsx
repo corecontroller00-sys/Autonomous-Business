@@ -32,8 +32,21 @@ interface Submission {
   source: string;
   submittedAt: string;
   idea_count?: number;
+  furthest_stage?: string | null;
+  analyzed_count?: number;
   title?: string | null;
 }
+
+const STAGE_COLORS: Record<string, string> = {
+  ingest: 'bg-slate-100 text-slate-600',
+  analyze: 'bg-indigo-100 text-indigo-700',
+  research: 'bg-cyan-100 text-cyan-700',
+  synthesize: 'bg-violet-100 text-violet-700',
+  execute: 'bg-emerald-100 text-emerald-700',
+  monitor: 'bg-amber-100 text-amber-700',
+  diagnose: 'bg-orange-100 text-orange-700',
+  iterate: 'bg-pink-100 text-pink-700',
+};
 
 interface SubmissionsResponse {
   data: Submission[];
@@ -131,6 +144,7 @@ export default function DashboardPage() {
               <TableRow>
                 <TableHead className="w-[40%]">Source</TableHead>
                 <TableHead>Status</TableHead>
+                <TableHead>Stage</TableHead>
                 <TableHead>Ideas</TableHead>
                 <TableHead>Source</TableHead>
                 <TableHead>Submitted</TableHead>
@@ -154,9 +168,23 @@ export default function DashboardPage() {
                       {s.status.replace('_', ' ')}
                     </span>
                   </TableCell>
+                  <TableCell>
+                    {s.furthest_stage ? (
+                      <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-medium capitalize ${STAGE_COLORS[s.furthest_stage] ?? 'bg-gray-100 text-gray-600'}`}>
+                        {s.furthest_stage}
+                      </span>
+                    ) : (
+                      <span className="text-muted-foreground text-xs">—</span>
+                    )}
+                  </TableCell>
                   <TableCell className="text-sm">
                     {s.idea_count != null && s.idea_count > 0 ? (
-                      <Badge variant="secondary">{s.idea_count}</Badge>
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant="secondary">{s.idea_count}</Badge>
+                        {s.analyzed_count != null && s.analyzed_count > 0 && (
+                          <span className="text-[10px] text-indigo-600">{s.analyzed_count} analyzed</span>
+                        )}
+                      </div>
                     ) : (
                       <span className="text-muted-foreground">—</span>
                     )}

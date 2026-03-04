@@ -60,6 +60,35 @@ export const pipelineStageEnum = pgEnum('pipeline_stage', [
   'iterate',
 ]);
 
+export const analyzeStatusEnum = pgEnum('analyze_status', [
+  'pending',
+  'queued',
+  'processing',
+  'completed',
+  'failed',
+]);
+
+export const gapResearchabilityEnum = pgEnum('gap_researchability', [
+  'high',
+  'medium',
+  'low',
+  'experiment_only',
+]);
+
+export const gapStatusEnum = pgEnum('gap_status', [
+  'open',
+  'researched',
+  'partially_researched',
+  'resolved',
+  'unresolvable',
+  'requires_experimentation',
+]);
+
+export const gapAddedByEnum = pgEnum('gap_added_by', [
+  'agent_2',
+  'agent_7',
+]);
+
 // ============================================================================
 // Lookup Tables (with seed data embedded in migration — see drizzle/migrations)
 // ============================================================================
@@ -187,11 +216,21 @@ export const ideaModels = pgTable(
     timeSensitivity: timeSensitivityEnum('time_sensitivity').notNull().default('unknown'),
     marketWindowDeadline: date('market_window_deadline'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    // Phase 02 ANALYZE columns
+    pipelineStage: pipelineStageEnum('pipeline_stage').notNull().default('ingest'),
+    analyzeStatus: analyzeStatusEnum('analyze_status').notNull().default('pending'),
+    analyzeStartedAt: timestamp('analyze_started_at', { withTimezone: true }),
+    analyzeWorkerId: text('analyze_worker_id'),
+    analyzeCompletedAt: timestamp('analyze_completed_at', { withTimezone: true }),
+    analyzeRetryCount: integer('analyze_retry_count').notNull().default(0),
+    analyzeStatusReason: text('analyze_status_reason'),
   },
   (table) => [
     unique('idea_models_submission_idea_unique').on(table.submissionId, table.ideaNumber),
     index('idx_idea_models_submission').on(table.submissionId),
     index('idx_idea_models_video_id').on(table.videoId),
+    index('idx_idea_models_analyze_status').on(table.analyzeStatus),
+    index('idx_idea_models_pipeline_stage').on(table.pipelineStage),
     check(
       'classification_confidence_range',
       sql`${table.classificationConfidence} BETWEEN 0.0 AND 1.0`,
@@ -290,6 +329,79 @@ export const categoryTags = pgTable(
   (table) => [
     unique('category_tags_idea_tag_unique').on(table.ideaModelId, table.tag),
     index('idx_tags_idea_model').on(table.ideaModelId),
+  ],
+);
+
+// ============================================================================
+// Phase 02 ANALYZE Tables
+// ============================================================================
+
+export const gapReports = pgTable(
+  'gap_reports',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    ideaModelId: uuid('idea_model_id')
+      .notNull()
+      .references(() => ideaModels.id, { onDelete: 'cascade' }),
+    frameworkVariant: text('framework_variant').notNull(),
+    completenessScore: numeric('completeness_score', {
+      precision: 3,
+      scale: 2,
+    }).notNull(),
+    iteration: integer('iteration').notNull().default(1),
+    analysisNotes: text('analysis_notes'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('idx_gap_reports_idea_model').on(table.ideaModelId),
+    check(
+      'completeness_score_range',
+      sql`${table.completenessScore} BETWEEN 0.0 AND 1.0`,
+    ),
+  ],
+);
+
+export const gaps = pgTable(
+  'gaps',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    gapReportId: uuid('gap_report_id')
+      .notNull()
+      .references(() => gapReports.id, { onDelete: 'cascade' }),
+    stage: text('stage').notNull(),
+    description: text('description').notNull(),
+    severity: integer('severity').notNull(),
+    researchability: gapResearchabilityEnum('researchability').notNull(),
+    status: gapStatusEnum('status').notNull().default('open'),
+    addedBy: gapAddedByEnum('added_by').notNull().default('agent_2'),
+    addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('idx_gaps_gap_report').on(table.gapReportId),
+    index('idx_gaps_severity').on(table.severity),
+    index('idx_gaps_status').on(table.status),
+    index('idx_gaps_researchability').on(table.researchability),
+    check('gap_severity_range', sql`${table.severity} BETWEEN 1 AND 5`),
+    check('gap_description_length', sql`char_length(${table.description}) <= 500`),
+  ],
+);
+
+export const gapDependencies = pgTable(
+  'gap_dependencies',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    gapId: uuid('gap_id')
+      .notNull()
+      .references(() => gaps.id, { onDelete: 'cascade' }),
+    dependsOnGapId: uuid('depends_on_gap_id')
+      .notNull()
+      .references(() => gaps.id, { onDelete: 'cascade' }),
+  },
+  (table) => [
+    unique('gap_dependencies_unique').on(table.gapId, table.dependsOnGapId),
+    index('idx_gap_deps_gap').on(table.gapId),
+    index('idx_gap_deps_depends_on').on(table.dependsOnGapId),
   ],
 );
 
@@ -405,3 +517,9 @@ export type AuditLogEntry = typeof auditLog.$inferSelect;
 export type AuditLogInsert = typeof auditLog.$inferInsert;
 export type N8nWorkflowRun = typeof n8nWorkflowRuns.$inferSelect;
 export type N8nWorkflowRunInsert = typeof n8nWorkflowRuns.$inferInsert;
+export type GapReport = typeof gapReports.$inferSelect;
+export type GapReportInsert = typeof gapReports.$inferInsert;
+export type Gap = typeof gaps.$inferSelect;
+export type GapInsert = typeof gaps.$inferInsert;
+export type GapDependency = typeof gapDependencies.$inferSelect;
+export type GapDependencyInsert = typeof gapDependencies.$inferInsert;
