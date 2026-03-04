@@ -123,6 +123,14 @@ export async function GET(req: NextRequest) {
     .groupBy(ideaModels.submissionId)
     .as('idea_counts');
 
+  const titleSq = db
+    .selectDistinctOn([sourceDocuments.submissionId], {
+      submissionId: sourceDocuments.submissionId,
+      title: sourceDocuments.title,
+    })
+    .from(sourceDocuments)
+    .as('titles');
+
   const rows = await db
     .select({
       id: submissions.id,
@@ -132,11 +140,11 @@ export async function GET(req: NextRequest) {
       submittedAt: submissions.submittedAt,
       retryCount: submissions.retryCount,
       idea_count: sql<number>`coalesce(${ideaCountSq.count}, 0)`,
-      title: sourceDocuments.title,
+      title: titleSq.title,
     })
     .from(submissions)
     .leftJoin(ideaCountSq, eq(submissions.id, ideaCountSq.submissionId))
-    .leftJoin(sourceDocuments, eq(submissions.id, sourceDocuments.submissionId))
+    .leftJoin(titleSq, eq(submissions.id, titleSq.submissionId))
     .where(where)
     .orderBy(desc(submissions.submittedAt))
     .limit(limit)

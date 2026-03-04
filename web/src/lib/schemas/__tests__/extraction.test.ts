@@ -72,11 +72,14 @@ describe('extractionResponseSchema', () => {
     expect(result.success).toBe(false);
   });
 
-  it('rejects summary longer than 500 chars', () => {
+  it('truncates summary longer than 500 chars', () => {
     const result = extractionResponseSchema.safeParse({
       idea_models: [{ ...validIdeaModel, summary: 'x'.repeat(501) }],
     });
-    expect(result.success).toBe(false);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.idea_models[0].summary).toHaveLength(500);
+    }
   });
 
   it('rejects invalid risk_level in assumptions', () => {

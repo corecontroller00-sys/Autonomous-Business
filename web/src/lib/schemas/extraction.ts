@@ -22,7 +22,7 @@ export const claimedProcessStepSchema = z.object({
   ]),
   citation_timestamp_start: z.string().nullable(),
   citation_timestamp_end: z.string().nullable(),
-  citation_quote: z.string().max(300),
+  citation_quote: z.string().transform(s => s.slice(0, 300)),
   confidence: z.number().min(0).max(1),
 });
 
@@ -51,7 +51,7 @@ export const ideaModelSchema = z.object({
     'other',
   ]),
   classification_confidence: z.number().min(0).max(1),
-  summary: z.string().max(500),
+  summary: z.string().transform(s => s.slice(0, 500)),
   claimed_process: z.array(claimedProcessStepSchema),
   claimed_metrics: z.array(claimedMetricSchema),
   tools_mentioned: z.array(z.string()),

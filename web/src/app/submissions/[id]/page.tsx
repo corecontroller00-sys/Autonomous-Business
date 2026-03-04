@@ -166,6 +166,11 @@ function formatMs(ms: number | null): string {
   return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
 }
 
+function getElapsedMinutes(startIso: string | null): number | null {
+  if (!startIso) return null;
+  return Math.floor((Date.now() - new Date(startIso).getTime()) / 60000);
+}
+
 // ─── Idea Model Card ──────────────────────────────────────────────────────────
 
 function IdeaModelCard({ idea }: { idea: IdeaModel }) {
@@ -504,13 +509,20 @@ export default function SubmissionDetailPage() {
     return () => clearInterval(interval);
   }, [fetchSubmission, submission?.status]);
 
-  // Fetch logs once after submission loads
+  // Fetch logs — re-poll on same interval while processing/queued
   useEffect(() => {
     if (!submission) return;
-    fetch(`/api/submissions/${id}/logs`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => { if (data) setLogs(data); });
-  }, [id, submission?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+    const fetchLogs = () => {
+      fetch(`/api/submissions/${id}/logs`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => { if (data) setLogs(data); });
+    };
+    fetchLogs();
+    const isActive = submission.status === 'queued' || submission.status === 'processing';
+    if (!isActive) return;
+    const interval = setInterval(fetchLogs, 5000);
+    return () => clearInterval(interval);
+  }, [id, submission?.id, submission?.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function handleReview(action: 'approve' | 'reject') {
     setReviewLoading(true);
@@ -609,6 +621,21 @@ export default function SubmissionDetailPage() {
             </div>
           )}
 
+          {/* Processing elapsed time + staleness warning */}
+          {submission.status === 'processing' && (() => {
+            const elapsed = getElapsedMinutes(submission.processingStartedAt);
+            if (elapsed == null) return null;
+            const isStale = elapsed >= 5;
+            return (
+              <div className={`mt-3 p-2 rounded border text-xs ${isStale ? 'bg-yellow-50 border-yellow-200 text-yellow-800' : 'bg-blue-50 border-blue-100 text-blue-700'}`}>
+                Processing for {elapsed < 1 ? 'less than a minute' : `${elapsed} minute${elapsed === 1 ? '' : 's'}`}.
+                {isStale && (
+                  <> This submission has been processing longer than expected. It may be stuck — n8n auto-recovery runs every 15 minutes, or you can reprocess manually.</>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Action buttons */}
           <div className="mt-4 flex flex-wrap gap-2">
             {canReprocess && (
@@ -679,8 +706,10 @@ export default function SubmissionDetailPage() {
       {/* Idea models */}
       {submission.ideaModels.length === 0 ? (
         <div className="text-sm text-muted-foreground text-center py-6 border rounded-md border-dashed">
-          {submission.status === 'queued' || submission.status === 'processing'
-            ? 'Processing… check back in a moment.'
+          {submission.status === 'queued'
+            ? 'Queued for processing…'
+            : submission.status === 'processing'
+            ? 'Extraction in progress… this page updates automatically.'
             : 'No ideas extracted yet.'}
         </div>
       ) : (
