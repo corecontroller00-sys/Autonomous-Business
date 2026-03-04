@@ -81,6 +81,44 @@ interface Submission {
   ideaModels: IdeaModel[];
 }
 
+// ─── Log Types ────────────────────────────────────────────────────────────────
+
+interface AuditEntry {
+  id: string;
+  eventType: string;
+  actor: string | null;
+  oldValue: Record<string, string> | null;
+  newValue: Record<string, string> | null;
+  metadata: Record<string, unknown> | null;
+  createdAt: string;
+}
+
+interface WorkflowRun {
+  id: string;
+  n8nExecutionId: string;
+  status: string;
+  startedAt: string;
+  completedAt: string | null;
+  errorMessage: string | null;
+}
+
+interface ApiCallEntry {
+  id: string;
+  serviceName: string;
+  operation: string;
+  requestDurationMs: number | null;
+  estimatedCostUsd: string | null;
+  success: boolean;
+  errorMessage: string | null;
+  createdAt: string;
+}
+
+interface LogsData {
+  auditLog: AuditEntry[];
+  workflowRuns: WorkflowRun[];
+  apiCalls: ApiCallEntry[];
+}
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 const STATUS_COLORS: Record<SubmissionStatus, string> = {
@@ -107,6 +145,25 @@ function formatDate(iso: string | null): string {
     month: 'short', day: 'numeric', year: 'numeric',
     hour: '2-digit', minute: '2-digit',
   });
+}
+
+function formatTime(iso: string): string {
+  return new Date(iso).toLocaleTimeString(undefined, {
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+  });
+}
+
+function formatDuration(startIso: string, endIso: string | null): string {
+  if (!endIso) return '—';
+  const ms = new Date(endIso).getTime() - new Date(startIso).getTime();
+  if (ms < 1000) return `${ms}ms`;
+  const s = Math.round(ms / 1000);
+  return s >= 60 ? `${Math.floor(s / 60)}m${s % 60}s` : `${s}s`;
+}
+
+function formatMs(ms: number | null): string {
+  if (ms == null) return '—';
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
 }
 
 // ─── Idea Model Card ──────────────────────────────────────────────────────────
@@ -258,6 +315,150 @@ function IdeaModelCard({ idea }: { idea: IdeaModel }) {
   );
 }
 
+// ─── Execution Log ───────────────────────────────────────────────────────────
+
+function ExecutionLog({ logs, defaultOpen }: { logs: LogsData; defaultOpen: boolean }) {
+  const { auditLog: audit, workflowRuns, apiCalls } = logs;
+  const hasContent = audit.length > 0 || workflowRuns.length > 0 || apiCalls.length > 0;
+
+  if (!hasContent) return null;
+
+  return (
+    <details open={defaultOpen || undefined}>
+      <summary className="cursor-pointer text-sm font-semibold select-none py-2 hover:text-foreground text-muted-foreground">
+        Execution Log
+      </summary>
+
+      <div className="space-y-4 mt-2">
+        {/* Workflow Runs */}
+        {workflowRuns.length > 0 && (
+          <Card>
+            <CardHeader className="py-3 px-4">
+              <CardTitle className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Workflow Runs</CardTitle>
+            </CardHeader>
+            <CardContent className="px-4 pb-3 pt-0">
+              <div className="rounded-md border overflow-hidden">
+                <table className="w-full text-xs">
+                  <thead className="bg-muted/50">
+                    <tr>
+                      <th className="text-left px-3 py-1.5 font-medium">Status</th>
+                      <th className="text-left px-3 py-1.5 font-medium">Execution</th>
+                      <th className="text-left px-3 py-1.5 font-medium">Duration</th>
+                      <th className="text-left px-3 py-1.5 font-medium">Error</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {workflowRuns.map((run) => (
+                      <tr key={run.id}>
+                        <td className="px-3 py-1.5">
+                          <Badge
+                            variant="outline"
+                            className={`text-[10px] ${run.status === 'success' ? 'border-green-300 text-green-700 bg-green-50' : run.status === 'error' ? 'border-red-300 text-red-700 bg-red-50' : 'border-yellow-300 text-yellow-700 bg-yellow-50'}`}
+                          >
+                            {run.status}
+                          </Badge>
+                        </td>
+                        <td className="px-3 py-1.5 font-mono text-muted-foreground">exec:{run.n8nExecutionId}</td>
+                        <td className="px-3 py-1.5 text-muted-foreground">{formatDuration(run.startedAt, run.completedAt)}</td>
+                        <td className="px-3 py-1.5 text-red-600 truncate max-w-[200px]" title={run.errorMessage ?? undefined}>
+                          {run.errorMessage ?? '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+        {/* API Costs */}
+        {apiCalls.length > 0 && (
+          <Card>
+            <CardHeader className="py-3 px-4">
+              <CardTitle className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">API Costs</CardTitle>
+            </CardHeader>
+            <CardContent className="px-4 pb-3 pt-0">
+              <div className="rounded-md border overflow-hidden">
+                <table className="w-full text-xs">
+                  <thead className="bg-muted/50">
+                    <tr>
+                      <th className="text-left px-3 py-1.5 font-medium">Service</th>
+                      <th className="text-left px-3 py-1.5 font-medium">Operation</th>
+                      <th className="text-left px-3 py-1.5 font-medium">Duration</th>
+                      <th className="text-left px-3 py-1.5 font-medium">Cost</th>
+                      <th className="text-left px-3 py-1.5 font-medium">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {apiCalls.map((call) => (
+                      <tr key={call.id}>
+                        <td className="px-3 py-1.5 font-medium">{call.serviceName}</td>
+                        <td className="px-3 py-1.5 text-muted-foreground">{call.operation}</td>
+                        <td className="px-3 py-1.5 text-muted-foreground">{formatMs(call.requestDurationMs)}</td>
+                        <td className="px-3 py-1.5 font-mono">
+                          {call.estimatedCostUsd ? `$${parseFloat(call.estimatedCostUsd).toFixed(4)}` : '$0'}
+                        </td>
+                        <td className="px-3 py-1.5">
+                          {call.success ? (
+                            <span className="text-green-600">ok</span>
+                          ) : (
+                            <span className="text-red-600" title={call.errorMessage ?? undefined}>error</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+        {/* Audit Trail */}
+        {audit.length > 0 && (
+          <Card>
+            <CardHeader className="py-3 px-4">
+              <CardTitle className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Audit Trail</CardTitle>
+            </CardHeader>
+            <CardContent className="px-4 pb-3 pt-0">
+              <div className="space-y-1">
+                {audit.map((entry) => {
+                  const oldStatus = entry.oldValue?.status;
+                  const newStatus = entry.newValue?.status;
+                  const isError = newStatus === 'failed' || newStatus === 'unprocessable';
+                  return (
+                    <div
+                      key={entry.id}
+                      className={`flex items-center gap-3 text-xs py-1 ${isError ? 'text-red-600' : 'text-muted-foreground'}`}
+                    >
+                      <span className="font-mono flex-shrink-0 w-[70px]">{formatTime(entry.createdAt)}</span>
+                      <span className="flex-1 min-w-0">
+                        {oldStatus && newStatus ? (
+                          <>
+                            <span className="font-medium">{oldStatus}</span>
+                            {' → '}
+                            <span className="font-medium">{newStatus}</span>
+                          </>
+                        ) : (
+                          <span className="font-medium">{entry.eventType}</span>
+                        )}
+                        {entry.actor && (
+                          <span className="text-muted-foreground ml-2">by {entry.actor}</span>
+                        )}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </CardContent>
+          </Card>
+        )}
+      </div>
+    </details>
+  );
+}
+
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 export default function SubmissionDetailPage() {
@@ -275,6 +476,9 @@ export default function SubmissionDetailPage() {
 
   // Reprocess state
   const [reprocessLoading, setReprocessLoading] = useState(false);
+
+  // Logs state
+  const [logs, setLogs] = useState<LogsData | null>(null);
 
   const fetchSubmission = useCallback(async () => {
     const res = await fetch(`/api/submissions/${id}`);
@@ -299,6 +503,14 @@ export default function SubmissionDetailPage() {
     }, 5000);
     return () => clearInterval(interval);
   }, [fetchSubmission, submission?.status]);
+
+  // Fetch logs once after submission loads
+  useEffect(() => {
+    if (!submission) return;
+    fetch(`/api/submissions/${id}/logs`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => { if (data) setLogs(data); });
+  }, [id, submission?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function handleReview(action: 'approve' | 'reject') {
     setReviewLoading(true);
@@ -361,7 +573,9 @@ export default function SubmissionDetailPage() {
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0 flex-1">
               <CardTitle className="text-base font-mono truncate" title={submission.url}>
-                {submission.url}
+                <a href={submission.url} target="_blank" rel="noopener noreferrer" className="hover:underline text-blue-600">
+                  {submission.url}
+                </a>
               </CardTitle>
             </div>
             <span className={`flex-shrink-0 inline-flex items-center px-2.5 py-1 rounded text-xs font-medium ${STATUS_COLORS[submission.status]}`}>
@@ -507,6 +721,14 @@ export default function SubmissionDetailPage() {
             </Tabs>
           )}
         </div>
+      )}
+
+      {/* Execution Log */}
+      {logs && (
+        <ExecutionLog
+          logs={logs}
+          defaultOpen={submission.status === 'failed' || submission.status === 'unprocessable'}
+        />
       )}
     </div>
   );

@@ -30,8 +30,9 @@ interface Submission {
   url: string;
   status: SubmissionStatus;
   source: string;
-  submitted_at: string;
+  submittedAt: string;
   idea_count?: number;
+  title?: string | null;
 }
 
 interface SubmissionsResponse {
@@ -128,7 +129,7 @@ export default function DashboardPage() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead className="w-[40%]">URL</TableHead>
+                <TableHead className="w-[40%]">Source</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead>Ideas</TableHead>
                 <TableHead>Source</TableHead>
@@ -139,9 +140,13 @@ export default function DashboardPage() {
             <TableBody>
               {submissions.map((s) => (
                 <TableRow key={s.id} className="cursor-pointer hover:bg-muted/50">
-                  <TableCell className="font-mono text-xs max-w-xs">
+                  <TableCell className="max-w-xs">
                     <Link href={`/submissions/${s.id}`} className="block truncate hover:underline" title={s.url}>
-                      {truncateUrl(s.url)}
+                      {s.title ? (
+                        <span className="text-sm">{s.title}</span>
+                      ) : (
+                        <span className="font-mono text-xs">{truncateUrl(s.url)}</span>
+                      )}
                     </Link>
                   </TableCell>
                   <TableCell>
@@ -157,7 +162,7 @@ export default function DashboardPage() {
                     )}
                   </TableCell>
                   <TableCell className="text-xs text-muted-foreground capitalize">{s.source}</TableCell>
-                  <TableCell className="text-xs text-muted-foreground whitespace-nowrap">{formatDate(s.submitted_at)}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground whitespace-nowrap">{formatDate(s.submittedAt)}</TableCell>
                   <TableCell>
                     <Button asChild variant="ghost" size="sm" className="h-7 text-xs">
                       <Link href={`/submissions/${s.id}`}>View</Link>

@@ -12,7 +12,12 @@ export async function triggerIngestWorkflow(submission: {
         'Content-Type': 'application/json',
         'X-Webhook-Secret': process.env.N8N_WEBHOOK_SECRET!,
       },
-      body: JSON.stringify(submission),
+      body: JSON.stringify({
+        submission_id: submission.id,
+        url: submission.url,
+        source: submission.source,
+        annotations: submission.annotations,
+      }),
     });
     if (!res.ok) {
       console.error(`n8n webhook returned ${res.status} for submission ${submission.id}`);

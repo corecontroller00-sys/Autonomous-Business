@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { eq, and, inArray, desc, sql } from 'drizzle-orm';
 import { db } from '@/lib/db/connection';
-import { submissions, ideaModels } from '@/lib/db/schema';
+import { submissions, ideaModels, sourceDocuments } from '@/lib/db/schema';
 import { submissionInputSchema } from '@/lib/schemas/submission';
 import { apiError } from '@/lib/api/errors';
 import { isSupportedUrl, checkYouTubeReachability } from '@/lib/api/url-validation';
@@ -132,9 +132,11 @@ export async function GET(req: NextRequest) {
       submittedAt: submissions.submittedAt,
       retryCount: submissions.retryCount,
       idea_count: sql<number>`coalesce(${ideaCountSq.count}, 0)`,
+      title: sourceDocuments.title,
     })
     .from(submissions)
     .leftJoin(ideaCountSq, eq(submissions.id, ideaCountSq.submissionId))
+    .leftJoin(sourceDocuments, eq(submissions.id, sourceDocuments.submissionId))
     .where(where)
     .orderBy(desc(submissions.submittedAt))
     .limit(limit)
