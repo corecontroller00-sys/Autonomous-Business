@@ -1,0 +1,107 @@
+{
+  "name": "INGEST — Stuck Job Recovery",
+  "nodes": [
+    {
+      "id": "aa1b2c3d-e4f5-6789-abcd-ef1234567890",
+      "name": "Schedule — Every 5 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "minutes", "minutesInterval": 5 }]
+        }
+      }
+    },
+    {
+      "id": "bb2c3d4e-f5a6-7890-bcde-f12345678901",
+      "name": "Fail MAX_RETRIES Submissions",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [460, 300],
+      "credentials": {
+        "postgres": {
+          "id": "__POSTGRES_CREDENTIAL_ID__",
+          "name": "AutonomousBusiness"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE submissions SET status = 'failed', status_reason = 'MAX_RETRIES_EXCEEDED', processing_completed_at = NOW() WHERE status = 'processing' AND processing_started_at < NOW() - INTERVAL '15 minutes' AND retry_count >= 3 RETURNING id, retry_count",
+        "options": {}
+      }
+    },
+    {
+      "id": "cc3d4e5f-a6b7-8901-cdef-234567890123",
+      "name": "Reset Stuck to Queued",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [680, 300],
+      "credentials": {
+        "postgres": {
+          "id": "__POSTGRES_CREDENTIAL_ID__",
+          "name": "AutonomousBusiness"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE submissions SET status = 'queued', processing_started_at = NULL, processing_worker_id = NULL, retry_count = retry_count + 1 WHERE status = 'processing' AND processing_started_at < NOW() - INTERVAL '15 minutes' AND retry_count < 3 RETURNING id, retry_count",
+        "options": {}
+      }
+    },
+    {
+      "id": "dd4e5f6a-b7c8-9012-def0-345678901234",
+      "name": "Log MAX_RETRIES Events",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [900, 300],
+      "credentials": {
+        "postgres": {
+          "id": "__POSTGRES_CREDENTIAL_ID__",
+          "name": "AutonomousBusiness"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_log (event_type, entity_type, entity_id, stage, actor, old_value, new_value, metadata) SELECT 'max_retries_exceeded', 'submission', id::text::uuid, 'ingest', 'cron', '{\"status\": \"processing\"}'::jsonb, '{\"status\": \"failed\"}'::jsonb, jsonb_build_object('retry_count', retry_count, 'reason', 'MAX_RETRIES_EXCEEDED') FROM submissions WHERE status = 'failed' AND status_reason = 'MAX_RETRIES_EXCEEDED' AND processing_completed_at > NOW() - INTERVAL '1 minute'",
+        "options": {}
+      }
+    },
+    {
+      "id": "ee5f6a7b-c8d9-0123-ef01-456789012345",
+      "name": "Log Recovery Events",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1120, 300],
+      "credentials": {
+        "postgres": {
+          "id": "__POSTGRES_CREDENTIAL_ID__",
+          "name": "AutonomousBusiness"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_log (event_type, entity_type, entity_id, stage, actor, old_value, new_value, metadata) SELECT 'stuck_job_recovered', 'submission', id::text::uuid, 'ingest', 'cron', '{\"status\": \"processing\"}'::jsonb, jsonb_build_object('status', 'queued', 'retry_count', retry_count), jsonb_build_object('retry_count', retry_count) FROM submissions WHERE status = 'queued' AND retry_count > 0 AND submitted_at < NOW() - INTERVAL '5 minutes'",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Schedule — Every 5 Minutes": {
+      "main": [[{ "node": "Fail MAX_RETRIES Submissions", "type": "main", "index": 0 }]]
+    },
+    "Fail MAX_RETRIES Submissions": {
+      "main": [[{ "node": "Reset Stuck to Queued", "type": "main", "index": 0 }]]
+    },
+    "Reset Stuck to Queued": {
+      "main": [[{ "node": "Log MAX_RETRIES Events", "type": "main", "index": 0 }]]
+    },
+    "Log MAX_RETRIES Events": {
+      "main": [[{ "node": "Log Recovery Events", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
