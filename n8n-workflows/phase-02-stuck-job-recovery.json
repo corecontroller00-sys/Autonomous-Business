@@ -1,0 +1,107 @@
+{
+  "name": "ANALYZE — Stuck Job Recovery",
+  "nodes": [
+    {
+      "id": "b1000000-0000-0000-0000-000000000001",
+      "name": "Schedule — Every 5 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "minutes", "minutesInterval": 5 }]
+        }
+      }
+    },
+    {
+      "id": "b1000000-0000-0000-0000-000000000002",
+      "name": "Permanently Fail MAX_RETRIES",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [460, 300],
+      "credentials": {
+        "postgres": {
+          "id": "__POSTGRES_CREDENTIAL_ID__",
+          "name": "AutonomousBusiness"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE idea_models SET analyze_status = 'failed', analyze_status_reason = 'MAX_RETRIES_EXCEEDED', analyze_completed_at = NOW() WHERE analyze_status = 'processing' AND analyze_started_at < NOW() - INTERVAL '15 minutes' AND analyze_retry_count >= 3 RETURNING id, analyze_retry_count",
+        "options": {}
+      }
+    },
+    {
+      "id": "b1000000-0000-0000-0000-000000000003",
+      "name": "Reset Stuck to Queued",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [680, 300],
+      "credentials": {
+        "postgres": {
+          "id": "__POSTGRES_CREDENTIAL_ID__",
+          "name": "AutonomousBusiness"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE idea_models SET analyze_status = 'queued', analyze_started_at = NULL, analyze_worker_id = NULL, analyze_retry_count = analyze_retry_count + 1 WHERE analyze_status = 'processing' AND analyze_started_at < NOW() - INTERVAL '15 minutes' AND analyze_retry_count < 3 RETURNING id, analyze_retry_count",
+        "options": {}
+      }
+    },
+    {
+      "id": "b1000000-0000-0000-0000-000000000004",
+      "name": "Log MAX_RETRIES Events",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [900, 300],
+      "credentials": {
+        "postgres": {
+          "id": "__POSTGRES_CREDENTIAL_ID__",
+          "name": "AutonomousBusiness"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_log (event_type, entity_type, entity_id, stage, actor, old_value, new_value, metadata) SELECT 'max_retries_exceeded', 'idea_model', id::text::uuid, 'analyze', 'cron', '{\"analyzeStatus\": \"processing\"}'::jsonb, '{\"analyzeStatus\": \"failed\"}'::jsonb, jsonb_build_object('analyze_retry_count', analyze_retry_count, 'reason', 'MAX_RETRIES_EXCEEDED') FROM idea_models WHERE analyze_status = 'failed' AND analyze_status_reason = 'MAX_RETRIES_EXCEEDED' AND analyze_completed_at > NOW() - INTERVAL '1 minute'",
+        "options": {}
+      }
+    },
+    {
+      "id": "b1000000-0000-0000-0000-000000000005",
+      "name": "Log Recovery Events",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1120, 300],
+      "credentials": {
+        "postgres": {
+          "id": "__POSTGRES_CREDENTIAL_ID__",
+          "name": "AutonomousBusiness"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_log (event_type, entity_type, entity_id, stage, actor, old_value, new_value, metadata) SELECT 'stuck_job_recovered', 'idea_model', id::text::uuid, 'analyze', 'cron', '{\"analyzeStatus\": \"processing\"}'::jsonb, jsonb_build_object('analyzeStatus', 'queued', 'analyze_retry_count', analyze_retry_count), jsonb_build_object('analyze_retry_count', analyze_retry_count) FROM idea_models WHERE analyze_status = 'queued' AND analyze_retry_count > 0 AND analyze_started_at IS NULL",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Schedule — Every 5 Minutes": {
+      "main": [[{ "node": "Permanently Fail MAX_RETRIES", "type": "main", "index": 0 }]]
+    },
+    "Permanently Fail MAX_RETRIES": {
+      "main": [[{ "node": "Reset Stuck to Queued", "type": "main", "index": 0 }]]
+    },
+    "Reset Stuck to Queued": {
+      "main": [[{ "node": "Log MAX_RETRIES Events", "type": "main", "index": 0 }]]
+    },
+    "Log MAX_RETRIES Events": {
+      "main": [[{ "node": "Log Recovery Events", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

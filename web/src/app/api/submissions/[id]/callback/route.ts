@@ -16,6 +16,8 @@ import { callbackPayloadSchema } from '@/lib/schemas/extraction';
 import { apiError } from '@/lib/api/errors';
 import { logAudit } from '@/lib/audit/log';
 import { logApiCall } from '@/lib/audit/api-cost';
+import { triggerAnalyzeWorkflow } from '@/lib/n8n/trigger-analyze';
+import { businessModelTypes } from '@/lib/db/schema';
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -254,6 +256,39 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     requestDurationMs: payload.metadata?.extraction_duration_ms,
     success: true,
   });
+
+  // 10. Auto-trigger ANALYZE for human sources (ingested = no review gate)
+  if (finalStatus === 'ingested') {
+    for (const ideaId of persistedIdeaIds) {
+      try {
+        // Look up the idea model's business_model_type -> framework_variant
+        const [idea] = await db
+          .select({ businessModelType: ideaModels.businessModelType })
+          .from(ideaModels)
+          .where(eq(ideaModels.id, ideaId))
+          .limit(1);
+
+        const [bmt] = idea
+          ? await db
+              .select({ frameworkVariant: businessModelTypes.frameworkVariant })
+              .from(businessModelTypes)
+              .where(eq(businessModelTypes.id, idea.businessModelType))
+              .limit(1)
+          : [undefined];
+
+        const frameworkVariant = bmt?.frameworkVariant ?? 'default';
+
+        await db
+          .update(ideaModels)
+          .set({ analyzeStatus: 'queued', pipelineStage: 'analyze' })
+          .where(eq(ideaModels.id, ideaId));
+
+        await triggerAnalyzeWorkflow({ ideaModelId: ideaId, frameworkVariant });
+      } catch (err) {
+        console.error(`Failed to auto-trigger analyze for idea_model ${ideaId}:`, err);
+      }
+    }
+  }
 
   return Response.json({
     ok: true,

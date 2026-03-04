@@ -16,6 +16,44 @@ type SubmissionStatus =
   | 'pending_validation' | 'queued' | 'processing' | 'ingested'
   | 'pending_review' | 'approved' | 'rejected' | 'unprocessable' | 'failed';
 
+type AnalyzeStatus = 'pending' | 'queued' | 'processing' | 'completed' | 'failed';
+type PipelineStage = 'ingest' | 'analyze' | 'research' | 'synthesize' | 'execute' | 'monitor' | 'diagnose' | 'iterate';
+
+interface GapReportSummary {
+  gapReportId: string;
+  completenessScore: number;
+  gapCount: number;
+  iteration: number;
+}
+
+interface GapData {
+  id: string;
+  stage: string;
+  description: string;
+  severity: number;
+  researchability: string;
+  status: string;
+  addedBy: string;
+  dependencies: string[];
+}
+
+interface GapReportFull {
+  id: string;
+  frameworkVariant: string;
+  completenessScore: number;
+  iteration: number;
+  analysisNotes: string | null;
+  gaps: GapData[];
+  summary: {
+    total: number;
+    blocking: number;
+    critical: number;
+    degrading: number;
+    suboptimal: number;
+    cosmetic: number;
+  };
+}
+
 interface ProcessStep {
   id: string;
   stepNumber: number;
@@ -61,11 +99,15 @@ interface IdeaModel {
   summary: string | null;
   timeSensitivity: string | null;
   marketWindowDeadline: string | null;
+  pipelineStage: PipelineStage;
+  analyzeStatus: AnalyzeStatus;
+  analyzeStartedAt: string | null;
   claimedProcessSteps: ProcessStep[];
   claimedMetrics: Metric[];
   toolsMentioned: Tool[];
   assumptions: Assumption[];
   categoryTags: CategoryTag[];
+  gapReportSummary: GapReportSummary | null;
 }
 
 interface Submission {
@@ -171,16 +213,167 @@ function getElapsedMinutes(startIso: string | null): number | null {
   return Math.floor((Date.now() - new Date(startIso).getTime()) / 60000);
 }
 
+const ANALYZE_STATUS_COLORS: Record<AnalyzeStatus, string> = {
+  pending: 'bg-gray-100 text-gray-600',
+  queued: 'bg-blue-100 text-blue-700',
+  processing: 'bg-yellow-100 text-yellow-700',
+  completed: 'bg-green-100 text-green-700',
+  failed: 'bg-red-100 text-red-700',
+};
+
+const PIPELINE_STAGE_COLORS: Record<PipelineStage, string> = {
+  ingest: 'bg-slate-100 text-slate-600',
+  analyze: 'bg-indigo-100 text-indigo-700',
+  research: 'bg-cyan-100 text-cyan-700',
+  synthesize: 'bg-violet-100 text-violet-700',
+  execute: 'bg-emerald-100 text-emerald-700',
+  monitor: 'bg-amber-100 text-amber-700',
+  diagnose: 'bg-orange-100 text-orange-700',
+  iterate: 'bg-pink-100 text-pink-700',
+};
+
+const SEVERITY_COLORS: Record<number, string> = {
+  5: 'bg-red-100 text-red-800',
+  4: 'bg-orange-100 text-orange-800',
+  3: 'bg-yellow-100 text-yellow-800',
+  2: 'bg-blue-100 text-blue-700',
+  1: 'bg-gray-100 text-gray-600',
+};
+
+const SEVERITY_LABELS: Record<number, string> = {
+  5: 'Blocking',
+  4: 'Critical',
+  3: 'Degrading',
+  2: 'Suboptimal',
+  1: 'Cosmetic',
+};
+
+const RESEARCHABILITY_COLORS: Record<string, string> = {
+  high: 'bg-green-100 text-green-700',
+  medium: 'bg-yellow-100 text-yellow-700',
+  low: 'bg-orange-100 text-orange-700',
+  experiment_only: 'bg-red-100 text-red-700',
+};
+
+// ─── Gap Report Card ──────────────────────────────────────────────────────────
+
+function GapReportCard({ ideaModelId }: { ideaModelId: string }) {
+  const [report, setReport] = useState<GapReportFull | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    fetch(`/api/idea-models/${ideaModelId}/gap-report`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data) setReport(data);
+        setLoading(false);
+      })
+      .catch(() => setLoading(false));
+  }, [ideaModelId]);
+
+  if (loading) return <p className="text-xs text-muted-foreground">Loading gap report…</p>;
+  if (!report) return null;
+
+  const scorePercent = Math.round(report.completenessScore * 100);
+  const scoreColor =
+    scorePercent >= 80 ? 'bg-green-500' :
+    scorePercent >= 60 ? 'bg-yellow-500' :
+    scorePercent >= 40 ? 'bg-orange-500' : 'bg-red-500';
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-3">
+        <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Gap Report</h4>
+        <span className="text-xs text-muted-foreground">v{report.iteration}</span>
+        <span className="text-xs text-muted-foreground capitalize">{report.frameworkVariant.replace('_', ' ')} framework</span>
+      </div>
+
+      {/* Completeness bar */}
+      <div className="space-y-1">
+        <div className="flex justify-between text-xs">
+          <span className="text-muted-foreground">Completeness</span>
+          <span className="font-medium">{scorePercent}%</span>
+        </div>
+        <div className="h-2 bg-muted rounded-full overflow-hidden">
+          <div className={`h-full rounded-full transition-all ${scoreColor}`} style={{ width: `${scorePercent}%` }} />
+        </div>
+      </div>
+
+      {/* Summary counts */}
+      <div className="flex flex-wrap gap-2 text-xs">
+        <span className="font-medium">{report.summary.total} gaps</span>
+        {report.summary.blocking > 0 && <span className="text-red-600">{report.summary.blocking} blocking</span>}
+        {report.summary.critical > 0 && <span className="text-orange-600">{report.summary.critical} critical</span>}
+        {report.summary.degrading > 0 && <span className="text-yellow-600">{report.summary.degrading} degrading</span>}
+        {report.summary.suboptimal > 0 && <span className="text-blue-600">{report.summary.suboptimal} suboptimal</span>}
+        {report.summary.cosmetic > 0 && <span className="text-gray-500">{report.summary.cosmetic} cosmetic</span>}
+      </div>
+
+      {report.analysisNotes && (
+        <p className="text-xs text-muted-foreground italic">{report.analysisNotes}</p>
+      )}
+
+      {/* Gaps table */}
+      {report.gaps.length > 0 && (
+        <div className="rounded-md border overflow-hidden">
+          <table className="w-full text-xs">
+            <thead className="bg-muted/50">
+              <tr>
+                <th className="text-left px-3 py-2 font-medium">Sev</th>
+                <th className="text-left px-3 py-2 font-medium">Stage</th>
+                <th className="text-left px-3 py-2 font-medium">Description</th>
+                <th className="text-left px-3 py-2 font-medium">Researchability</th>
+                <th className="text-left px-3 py-2 font-medium">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {report.gaps.map((gap) => (
+                <tr key={gap.id}>
+                  <td className="px-3 py-2">
+                    <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium ${SEVERITY_COLORS[gap.severity] ?? ''}`}>
+                      {gap.severity} — {SEVERITY_LABELS[gap.severity]}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2 font-medium whitespace-nowrap">{gap.stage}</td>
+                  <td className="px-3 py-2 text-muted-foreground max-w-xs">{gap.description}</td>
+                  <td className="px-3 py-2">
+                    <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium ${RESEARCHABILITY_COLORS[gap.researchability] ?? ''}`}>
+                      {gap.researchability.replace('_', ' ')}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2 capitalize">{gap.status.replace('_', ' ')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ─── Idea Model Card ──────────────────────────────────────────────────────────
 
-function IdeaModelCard({ idea }: { idea: IdeaModel }) {
+function IdeaModelCard({ idea, onAnalyze }: { idea: IdeaModel; onAnalyze?: () => void }) {
   const confidence = idea.classificationConfidence
     ? Math.round(parseFloat(idea.classificationConfidence) * 100)
     : null;
 
+  const [analyzeLoading, setAnalyzeLoading] = useState(false);
+
+  async function handleRunAnalysis() {
+    setAnalyzeLoading(true);
+    try {
+      const res = await fetch(`/api/idea-models/${idea.id}/analyze`, { method: 'POST' });
+      if (res.ok && onAnalyze) onAnalyze();
+    } finally {
+      setAnalyzeLoading(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
-      {/* Summary */}
+      {/* Summary + pipeline badges */}
       <div>
         <div className="flex flex-wrap gap-2 mb-3">
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-slate-100 text-slate-700 capitalize">
@@ -196,11 +389,52 @@ function IdeaModelCard({ idea }: { idea: IdeaModel }) {
               {idea.timeSensitivity.replace('_', ' ')}
             </span>
           )}
+          {/* Pipeline stage badge */}
+          <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${PIPELINE_STAGE_COLORS[idea.pipelineStage]}`}>
+            Stage: {idea.pipelineStage}
+          </span>
+          {/* Analyze status badge */}
+          {idea.analyzeStatus !== 'pending' && (
+            <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${ANALYZE_STATUS_COLORS[idea.analyzeStatus]}`}>
+              Analysis: {idea.analyzeStatus}
+            </span>
+          )}
+          {/* Gap count badge */}
+          {idea.gapReportSummary && (
+            <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-indigo-100 text-indigo-700">
+              {idea.gapReportSummary.gapCount} gaps ({Math.round(idea.gapReportSummary.completenessScore * 100)}% complete)
+            </span>
+          )}
         </div>
         {idea.summary && (
           <p className="text-sm leading-relaxed text-foreground">{idea.summary}</p>
         )}
+
+        {/* Run Analysis button + processing elapsed time */}
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {(idea.analyzeStatus === 'pending' || idea.analyzeStatus === 'failed') && (
+            <Button size="sm" variant="outline" onClick={handleRunAnalysis} disabled={analyzeLoading}>
+              {analyzeLoading ? 'Triggering…' : idea.analyzeStatus === 'failed' ? 'Retry Analysis' : 'Run Analysis'}
+            </Button>
+          )}
+          {idea.analyzeStatus === 'processing' && idea.analyzeStartedAt && (() => {
+            const elapsed = getElapsedMinutes(idea.analyzeStartedAt);
+            if (elapsed == null) return null;
+            const isStale = elapsed >= 5;
+            return (
+              <span className={`text-xs px-2 py-1 rounded ${isStale ? 'bg-yellow-50 text-yellow-700' : 'bg-blue-50 text-blue-600'}`}>
+                Analyzing for {elapsed < 1 ? '<1 min' : `${elapsed}m`}
+                {isStale && ' — may be stuck'}
+              </span>
+            );
+          })()}
+        </div>
       </div>
+
+      {/* Gap Report (when analysis is completed) */}
+      {idea.analyzeStatus === 'completed' && (
+        <GapReportCard ideaModelId={idea.id} />
+      )}
 
       {/* Process steps */}
       {idea.claimedProcessSteps.length > 0 && (
@@ -498,16 +732,22 @@ export default function SubmissionDetailPage() {
     setLoading(false);
   }, [id]);
 
+  // Poll while submission or any idea model is actively processing
+  const isAnyAnalyzing = submission?.ideaModels?.some(
+    (i) => i.analyzeStatus === 'queued' || i.analyzeStatus === 'processing',
+  );
+  const shouldPoll =
+    submission?.status === 'queued' ||
+    submission?.status === 'processing' ||
+    isAnyAnalyzing;
+
   useEffect(() => {
     fetchSubmission();
-    // Poll while processing
     const interval = setInterval(() => {
-      if (submission?.status === 'queued' || submission?.status === 'processing') {
-        fetchSubmission();
-      }
+      if (shouldPoll) fetchSubmission();
     }, 5000);
     return () => clearInterval(interval);
-  }, [fetchSubmission, submission?.status]);
+  }, [fetchSubmission, shouldPoll]);
 
   // Fetch logs — re-poll on same interval while processing/queued
   useEffect(() => {
@@ -726,7 +966,7 @@ export default function SubmissionDetailPage() {
           {submission.ideaModels.length === 1 ? (
             <Card>
               <CardContent className="pt-6">
-                <IdeaModelCard idea={submission.ideaModels[0]} />
+                <IdeaModelCard idea={submission.ideaModels[0]} onAnalyze={fetchSubmission} />
               </CardContent>
             </Card>
           ) : (
@@ -742,7 +982,7 @@ export default function SubmissionDetailPage() {
                 <TabsContent key={idea.id} value={String(i)}>
                   <Card>
                     <CardContent className="pt-6">
-                      <IdeaModelCard idea={idea} />
+                      <IdeaModelCard idea={idea} onAnalyze={fetchSubmission} />
                     </CardContent>
                   </Card>
                 </TabsContent>

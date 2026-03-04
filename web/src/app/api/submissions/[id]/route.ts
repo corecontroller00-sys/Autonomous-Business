@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { eq } from 'drizzle-orm';
+import { eq, desc, count } from 'drizzle-orm';
 import { db } from '@/lib/db/connection';
 import {
   submissions,
@@ -9,6 +9,8 @@ import {
   toolsMentioned,
   assumptions,
   categoryTags,
+  gapReports,
+  gaps,
 } from '@/lib/db/schema';
 import { apiError } from '@/lib/api/errors';
 
@@ -47,6 +49,31 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
         db.select().from(categoryTags).where(eq(categoryTags.ideaModelId, idea.id)),
       ]);
 
+      // Fetch latest gap report summary if analysis is completed
+      let gapReportSummary = null;
+      if (idea.analyzeStatus === 'completed') {
+        const [latestReport] = await db
+          .select()
+          .from(gapReports)
+          .where(eq(gapReports.ideaModelId, idea.id))
+          .orderBy(desc(gapReports.iteration))
+          .limit(1);
+
+        if (latestReport) {
+          const [gapCount] = await db
+            .select({ count: count() })
+            .from(gaps)
+            .where(eq(gaps.gapReportId, latestReport.id));
+
+          gapReportSummary = {
+            gapReportId: latestReport.id,
+            completenessScore: Number(latestReport.completenessScore),
+            gapCount: gapCount?.count ?? 0,
+            iteration: latestReport.iteration,
+          };
+        }
+      }
+
       return {
         ...idea,
         claimedProcessSteps: steps,
@@ -54,6 +81,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
         toolsMentioned: tools,
         assumptions: assump,
         categoryTags: tags,
+        gapReportSummary,
       };
     }),
   );

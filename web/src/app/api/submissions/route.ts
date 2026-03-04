@@ -118,7 +118,12 @@ export async function GET(req: NextRequest) {
     : undefined;
 
   const ideaCountSq = db
-    .select({ submissionId: ideaModels.submissionId, count: sql<number>`count(*)::int`.as('count') })
+    .select({
+      submissionId: ideaModels.submissionId,
+      count: sql<number>`count(*)::int`.as('count'),
+      furthestStage: sql<string>`max(pipeline_stage)`.as('furthest_stage'),
+      gapTotal: sql<number>`sum(case when analyze_status = 'completed' then 1 else 0 end)::int`.as('gap_total'),
+    })
     .from(ideaModels)
     .groupBy(ideaModels.submissionId)
     .as('idea_counts');
@@ -140,6 +145,8 @@ export async function GET(req: NextRequest) {
       submittedAt: submissions.submittedAt,
       retryCount: submissions.retryCount,
       idea_count: sql<number>`coalesce(${ideaCountSq.count}, 0)`,
+      furthest_stage: ideaCountSq.furthestStage,
+      analyzed_count: sql<number>`coalesce(${ideaCountSq.gapTotal}, 0)`,
       title: titleSq.title,
     })
     .from(submissions)
