@@ -86,7 +86,7 @@
         }
       },
       "parameters": {
-        "command": "/c/scripts/claude-extract.sh /c/host-n8n-supabase/shared/analyze_prompt_{{ $('Build Analysis Prompt').first().json.idea_model_id }}.txt",
+        "command": "={{ \"& 'C:\\\\PROGRA~1\\\\Git\\\\bin\\\\bash.exe' '/c/scripts/claude-extract.sh' '/c/host-n8n-supabase/shared/analyze_prompt_\" + $('Build Analysis Prompt').first().json.idea_model_id + \".txt'\" }}",
         "options": {}
       }
     },
@@ -97,7 +97,7 @@
       "typeVersion": 2,
       "position": [1560, 300],
       "parameters": {
-        "jsCode": "const stdout = $('SSH — Claude CLI Gap Analysis').first().json.stdout || '';\nconst ideaModelId = $('Build Analysis Prompt').first().json.idea_model_id;\nconst frameworkVariant = $('Build Analysis Prompt').first().json.framework_variant;\n\n// Extract JSON from Claude output (may contain preamble text)\nlet jsonStr = stdout;\nconst jsonStart = stdout.indexOf('{');\nconst jsonEnd = stdout.lastIndexOf('}');\nif (jsonStart >= 0 && jsonEnd > jsonStart) {\n  jsonStr = stdout.substring(jsonStart, jsonEnd + 1);\n}\n\n// Truncate if too long (safety)\nif (jsonStr.length > 50000) {\n  jsonStr = jsonStr.substring(0, 50000);\n}\n\ntry {\n  const parsed = JSON.parse(jsonStr);\n  return [{\n    json: {\n      idea_model_id: ideaModelId,\n      framework_variant: frameworkVariant,\n      gap_analysis_result: parsed,\n      raw_length: stdout.length\n    }\n  }];\n} catch (e) {\n  return [{\n    json: {\n      idea_model_id: ideaModelId,\n      error: true,\n      error_message: `Failed to parse Claude output as JSON: ${e.message}. Raw length: ${stdout.length}`,\n      raw_output_preview: stdout.substring(0, 500)\n    }\n  }];\n}"
+        "jsCode": "const stdout = ($('SSH — Claude CLI Gap Analysis').first().json.stdout || '').trim();\nconst ideaModelId = $('Build Analysis Prompt').first().json.idea_model_id;\nconst frameworkVariant = $('Build Analysis Prompt').first().json.framework_variant;\n\ntry {\n  // Claude CLI --output-format json returns { \"type\": \"result\", \"result\": \"<text>\" }\n  const outer = JSON.parse(stdout);\n  const resultText = (typeof outer.result === 'string') ? outer.result : stdout;\n\n  let gapAnalysis;\n  try {\n    gapAnalysis = JSON.parse(resultText);\n  } catch {\n    // Fall back: strip markdown fences if LLM ignored instructions\n    const fenceMatch = resultText.match(/```(?:json)?\\n?([\\s\\S]+?)\\n?```/);\n    if (fenceMatch) {\n      gapAnalysis = JSON.parse(fenceMatch[1]);\n    } else {\n      throw new Error('Could not parse inner JSON from Claude result');\n    }\n  }\n\n  // Extract metadata from Claude envelope for API cost logging\n  const metadata = {\n    extraction_duration_ms: outer.duration_ms || outer.duration_api_ms,\n    model_version: outer.model || undefined,\n    input_tokens: outer.usage?.input_tokens,\n    output_tokens: outer.usage?.output_tokens,\n  };\n\n  return [{\n    json: {\n      idea_model_id: ideaModelId,\n      framework_variant: frameworkVariant,\n      gap_analysis_result: gapAnalysis,\n      metadata,\n      raw_length: stdout.length\n    }\n  }];\n} catch (e) {\n  return [{\n    json: {\n      idea_model_id: ideaModelId,\n      error: true,\n      error_message: `Failed to parse Claude output: ${e.message}. Raw length: ${stdout.length}`,\n      raw_output_preview: stdout.substring(0, 500)\n    }\n  }];\n}"
       }
     },
     {
