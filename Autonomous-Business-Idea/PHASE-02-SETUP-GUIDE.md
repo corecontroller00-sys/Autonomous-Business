@@ -297,34 +297,32 @@ curl http://localhost:3000/api/idea-models/{IDEA_MODEL_ID}/gap-report
 **Response:**
 ```json
 {
-  "gapReport": {
-    "id": "uuid",
-    "ideaModelId": "uuid",
-    "frameworkVariant": "default",
-    "completenessScore": "0.35",
-    "iteration": 1,
-    "analysisNotes": "...",
-    "createdAt": "2026-03-04T...",
-    "gaps": [
-      {
-        "id": "uuid",
-        "stage": "Market & Audience",
-        "description": "No target customer segment defined...",
-        "severity": 5,
-        "researchability": "high",
-        "status": "open",
-        "addedBy": "agent_2",
-        "dependencies": ["uuid-of-another-gap"]
-      }
-    ],
-    "summary": {
-      "totalGaps": 12,
-      "blocking": 3,
-      "critical": 4,
-      "degrading": 3,
-      "suboptimal": 2,
-      "cosmetic": 0
+  "id": "uuid",
+  "ideaModelId": "uuid",
+  "frameworkVariant": "default",
+  "completenessScore": 0.35,
+  "iteration": 1,
+  "analysisNotes": "...",
+  "createdAt": "2026-03-04T...",
+  "gaps": [
+    {
+      "id": "uuid",
+      "stage": "Market & Audience",
+      "description": "No target customer segment defined...",
+      "severity": 5,
+      "researchability": "high",
+      "status": "open",
+      "addedBy": "agent_2",
+      "dependencies": ["uuid-of-another-gap"]
     }
+  ],
+  "summary": {
+    "total": 12,
+    "blocking": 3,
+    "critical": 4,
+    "degrading": 3,
+    "suboptimal": 2,
+    "cosmetic": 0
   }
 }
 ```
