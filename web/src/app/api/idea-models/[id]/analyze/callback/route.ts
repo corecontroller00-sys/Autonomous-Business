@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { eq, max } from 'drizzle-orm';
+import { eq, and, ne, max } from 'drizzle-orm';
 import { db } from '@/lib/db/connection';
 import { ideaModels, gapReports, gaps, gapDependencies } from '@/lib/db/schema';
 import { analyzeCallbackPayloadSchema } from '@/lib/schemas/gap-analysis';
@@ -199,6 +199,48 @@ export async function POST(
     requestDurationMs: payload.metadata?.extraction_duration_ms,
     success: true,
   });
+
+  // 9. Auto-trigger RESEARCH for open, researchable gaps
+  try {
+    const openGaps = await db
+      .select({
+        id: gaps.id,
+        stage: gaps.stage,
+        description: gaps.description,
+        severity: gaps.severity,
+        researchability: gaps.researchability,
+      })
+      .from(gaps)
+      .innerJoin(gapReports, eq(gaps.gapReportId, gapReports.id))
+      .where(
+        and(
+          eq(gapReports.ideaModelId, payload.idea_model_id),
+          eq(gaps.status, 'open'),
+          ne(gaps.researchability, 'experiment_only'),
+        ),
+      );
+
+    if (openGaps.length > 0) {
+      // Get submission ID from idea model
+      const [im] = await db
+        .select({ submissionId: ideaModels.submissionId })
+        .from(ideaModels)
+        .where(eq(ideaModels.id, payload.idea_model_id))
+        .limit(1);
+
+      if (im) {
+        const { triggerResearchWorkflow } = await import('@/lib/n8n/trigger-research');
+        triggerResearchWorkflow({
+          submissionId: im.submissionId,
+          gaps: openGaps,
+        }).catch((err: unknown) =>
+          console.error('Auto-trigger research failed:', err),
+        );
+      }
+    }
+  } catch (err) {
+    console.error('Failed to auto-trigger research:', err);
+  }
 
   return Response.json({
     ok: true,
