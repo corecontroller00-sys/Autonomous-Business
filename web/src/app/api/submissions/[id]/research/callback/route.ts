@@ -193,19 +193,14 @@ export async function POST(
   // 8. Record state transition
   await recordTransition(id, 1, 'RESEARCHED', 'research_complete');
 
-  // 9. Auto-trigger SYNTHESIZE (dynamic import so it doesn't break if the trigger module doesn't exist yet)
+  // 9. Auto-trigger SYNTHESIZE
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const mod = await (Function('return import("@/lib/n8n/trigger-synthesize")')() as Promise<
-      { triggerSynthesizeWorkflow?: (params: { submissionId: string }) => Promise<unknown> }
-    >).catch(() => null);
-    if (mod?.triggerSynthesizeWorkflow) {
-      mod.triggerSynthesizeWorkflow({ submissionId: id }).catch((err: unknown) =>
-        console.error('Auto-trigger synthesize failed:', err),
-      );
-    }
-  } catch {
-    // Swallow — synthesize trigger not yet implemented
+    const { triggerSynthesizeWorkflow } = await import('@/lib/n8n/trigger-synthesize');
+    triggerSynthesizeWorkflow({ submissionId: id }).catch((err: unknown) =>
+      console.error('Auto-trigger synthesize failed:', err),
+    );
+  } catch (err) {
+    console.error('Failed to auto-trigger synthesize:', err);
   }
 
   return Response.json({ ok: true, status: 'researched' });
