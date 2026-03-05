@@ -15,6 +15,7 @@ import { apiError } from '@/lib/api/errors';
 import { logAudit } from '@/lib/audit/log';
 import { logApiCall } from '@/lib/audit/api-cost';
 import { recordTransition, getIdeaContext } from '@/lib/orchestrator/transitions';
+import { triggerDiagnoseWorkflow } from '@/lib/n8n/trigger-diagnose';
 
 // ---------------------------------------------------------------------------
 // POST /api/executions/[id]/monitor/callback — receive monitoring results from n8n
@@ -200,20 +201,15 @@ export async function POST(
     );
   }
 
-  // 10. Auto-trigger DIAGNOSE (best-effort; catch if trigger-diagnose doesn't exist yet)
+  // 10. Auto-trigger DIAGNOSE
   if (submissionId && reportId) {
-    try {
-      // @ts-expect-error -- trigger-diagnose.ts will be created in DIAGNOSE phase
-      const { triggerDiagnoseWorkflow } = await import('@/lib/n8n/trigger-diagnose');
-      await triggerDiagnoseWorkflow({
-        submissionId,
-        performanceReportId: reportId,
-        executionLogId: id,
-      });
-    } catch {
-      // trigger-diagnose.ts not yet created — will be added in DIAGNOSE phase
-      console.warn('trigger-diagnose not available yet; skipping auto-trigger');
-    }
+    triggerDiagnoseWorkflow({
+      submissionId,
+      performanceReportId: reportId,
+      executionLogId: id,
+    }).catch((err) =>
+      console.error(`Failed to auto-trigger diagnose for execution ${id}:`, err),
+    );
   }
 
   return Response.json({ ok: true, reportId });
