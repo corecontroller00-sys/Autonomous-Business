@@ -96,6 +96,7 @@ interface ProcessData {
   expectedOutcome: string | null;
   citationTimestampStart: string | null;
   citationTimestampEnd: string | null;
+  analyzeStatus?: string;
   steps: ProcessStepData[];
   techniques: TechniqueData[];
   decisionFrameworks: DecisionFrameworkData[];
@@ -422,6 +423,48 @@ function SourceMetadataSection({ meta }: { meta: SourceMetadata }) {
 
 // ─── Process Card ─────────────────────────────────────────────────────────────
 
+function AnalyzeButton({ processId, analyzeStatus }: { processId: string; analyzeStatus?: string }) {
+  const [loading, setLoading] = useState(false);
+  const [status, setStatus] = useState(analyzeStatus ?? 'pending');
+
+  const isActive = status === 'queued' || status === 'processing';
+  const isCompleted = status === 'completed';
+
+  async function handleAnalyze() {
+    setLoading(true);
+    try {
+      const res = await fetch(`/api/processes/${processId}/analyze`, { method: 'POST' });
+      if (res.ok) {
+        setStatus('queued');
+      }
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  if (isCompleted) {
+    return (
+      <Badge variant="outline" className="text-xs border-green-300 text-green-700 bg-green-50">
+        Analysis complete
+      </Badge>
+    );
+  }
+
+  if (isActive) {
+    return (
+      <Badge variant="outline" className="text-xs border-yellow-300 text-yellow-700 bg-yellow-50 animate-pulse">
+        {status === 'queued' ? 'Queued for analysis…' : 'Analyzing…'}
+      </Badge>
+    );
+  }
+
+  return (
+    <Button size="sm" variant="outline" onClick={handleAnalyze} disabled={loading}>
+      {loading ? 'Triggering…' : status === 'failed' ? 'Retry Analysis' : 'Analyze'}
+    </Button>
+  );
+}
+
 function ProcessCard({ process }: { process: ProcessData }) {
   const depth = parseFloat(process.depthScore);
   const depthPercent = Math.round(depth * 100);
@@ -462,11 +505,9 @@ function ProcessCard({ process }: { process: ProcessData }) {
           </div>
         )}
 
-        {/* Analyze button — disabled until ANALYZE supports processes */}
+        {/* Analyze button */}
         <div className="mt-3">
-          <Button size="sm" variant="outline" disabled title="ANALYZE will be updated for process-centric model">
-            Analyze (Coming soon)
-          </Button>
+          <AnalyzeButton processId={process.id} analyzeStatus={process.analyzeStatus} />
         </div>
       </div>
 

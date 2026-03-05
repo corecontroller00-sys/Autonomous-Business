@@ -5,19 +5,20 @@ import {
   submissions,
   submissionSources,
   sourceDocuments,
-  ideaModels,
-  claimedProcessSteps,
-  claimedMetrics,
-  toolsMentioned,
-  assumptions,
-  categoryTags,
+  processes,
+  processSteps,
+  techniques,
+  decisionFrameworks,
+  commonMistakes,
+  processTools,
+  processMetrics,
+  processAssumptions,
 } from '@/lib/db/schema';
 import { callbackPayloadSchema } from '@/lib/schemas/extraction';
 import { apiError } from '@/lib/api/errors';
 import { logAudit } from '@/lib/audit/log';
 import { logApiCall } from '@/lib/audit/api-cost';
-import { triggerAnalyzeWorkflow } from '@/lib/n8n/trigger-analyze';
-import { businessModelTypes } from '@/lib/db/schema';
+import { drainIngestQueue } from '@/lib/api/processing-limit';
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -70,6 +71,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       metadata: { errorMessage: payload.error_message },
     });
 
+    // A processing slot just freed up — trigger next queued item(s)
+    drainIngestQueue().catch((err) =>
+      console.error('drainIngestQueue failed after error callback:', err),
+    );
+
     return Response.json({ ok: true, status: 'failed' });
   }
 
@@ -77,15 +83,15 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     return apiError('MISSING_RESULT', 'Callback must include extraction_result or error=true', 400);
   }
 
-  const { idea_models } = payload.extraction_result;
+  const { source_metadata, processes: extractedProcesses } = payload.extraction_result;
 
-  // 4. Handle empty / all-unprocessable case
-  if (idea_models.length === 0) {
+  // 4. Handle empty processes → unprocessable
+  if (extractedProcesses.length === 0) {
     await db
       .update(submissions)
       .set({
         status: 'unprocessable',
-        statusReason: 'No business ideas detected (classification_confidence < 0.3 for all ideas)',
+        statusReason: 'No executable processes detected in source',
         processingCompletedAt: new Date(),
       })
       .where(eq(submissions.id, id));
@@ -100,10 +106,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       newValue: { status: 'unprocessable' },
     });
 
+    drainIngestQueue().catch((err) =>
+      console.error('drainIngestQueue failed after unprocessable callback:', err),
+    );
+
     return Response.json({ ok: true, status: 'unprocessable' });
   }
 
-  // 5. Get source document for metadata (title, channel, published_date)
+  // 5. Get source document for metadata
   const [sourceDoc] = payload.source_document_id
     ? await db
         .select()
@@ -112,7 +122,22 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         .limit(1)
     : [undefined];
 
-  // 6. Determine gate behavior from submission source
+  // 6. Update source_documents with source-level metadata
+  if (payload.source_document_id) {
+    await db
+      .update(sourceDocuments)
+      .set({
+        businessModelType: source_metadata.business_model_type,
+        classificationConfidence: String(source_metadata.classification_confidence),
+        summary: source_metadata.summary,
+        categoryTags: source_metadata.category_tags,
+        timeSensitivity: source_metadata.time_sensitivity,
+        marketWindowDeadline: source_metadata.market_window_deadline ?? null,
+      })
+      .where(eq(sourceDocuments.id, payload.source_document_id));
+  }
+
+  // 7. Determine gate behavior from submission source
   const [sourceConfig] = await db
     .select({ requiresReview: submissionSources.requiresReview })
     .from(submissionSources)
@@ -120,103 +145,146 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     .limit(1);
 
   const requiresReview = sourceConfig?.requiresReview ?? false;
-  const totalIdeas = idea_models.length;
+  const totalProcesses = extractedProcesses.length;
 
-  // 7. Persist all idea models in a transaction
-  const persistedIdeaIds: string[] = [];
+  // Parse published date from source doc metadata if available
+  const publishedDate =
+    (sourceDoc?.metadata as Record<string, unknown> | null)?.upload_date != null
+      ? String((sourceDoc!.metadata as Record<string, unknown>).upload_date).replace(
+          /(\d{4})(\d{2})(\d{2})/,
+          '$1-$2-$3',
+        )
+      : null;
+
+  // 8. Persist all processes in a transaction
+  const persistedProcessIds: string[] = [];
 
   await db.transaction(async (tx) => {
-    for (let i = 0; i < idea_models.length; i++) {
-      const raw = idea_models[i];
-      const ideaNumber = i + 1;
+    for (let i = 0; i < extractedProcesses.length; i++) {
+      const raw = extractedProcesses[i];
+      const processNumber = i + 1;
 
-      // Parse published date from source doc metadata if available
-      const publishedDate =
-        (sourceDoc?.metadata as Record<string, unknown> | null)?.upload_date != null
-          ? String((sourceDoc!.metadata as Record<string, unknown>).upload_date).replace(
-              /(\d{4})(\d{2})(\d{2})/,
-              '$1-$2-$3',
-            )
-          : null;
-
-      const [idea] = await tx
-        .insert(ideaModels)
+      const [proc] = await tx
+        .insert(processes)
         .values({
           submissionId: id,
-          ideaNumber,
-          totalIdeasInSource: totalIdeas,
+          processNumber,
+          totalProcessesInSource: totalProcesses,
+          name: raw.name,
+          category: raw.category,
+          goal: raw.goal,
+          depthScore: String(raw.depth_score),
+          prerequisites: raw.prerequisites,
+          expectedOutcome: raw.expected_outcome ?? null,
           sourceUrl: submission.url,
-          sourceCreator: sourceDoc?.channelName ?? raw.business_model_type,
+          sourceCreator: sourceDoc?.channelName ?? source_metadata.business_model_type,
           sourcePublishedDate: publishedDate,
           videoId: payload.video_id ?? sourceDoc?.videoId,
           sourceType: 'youtube_video',
-          businessModelType: raw.business_model_type,
-          classificationConfidence: String(raw.classification_confidence),
-          summary: raw.summary,
-          timeSensitivity: raw.time_sensitivity,
-          marketWindowDeadline: raw.market_window_deadline,
+          citationTimestampStart: raw.citation_timestamp_start ?? null,
+          citationTimestampEnd: raw.citation_timestamp_end ?? null,
         })
         .returning();
 
-      persistedIdeaIds.push(idea.id);
+      persistedProcessIds.push(proc.id);
 
-      // Process steps
-      if (raw.claimed_process.length > 0) {
-        await tx.insert(claimedProcessSteps).values(
-          raw.claimed_process.map((step) => ({
-            ideaModelId: idea.id,
+      // Steps
+      if (raw.steps.length > 0) {
+        await tx.insert(processSteps).values(
+          raw.steps.map((step) => ({
+            processId: proc.id,
             stepNumber: step.step_number,
-            description: step.description,
-            category: step.category,
-            citationTimestampStart: step.citation_timestamp_start,
-            citationTimestampEnd: step.citation_timestamp_end,
-            citationQuote: step.citation_quote,
-            confidence: String(step.confidence),
+            title: step.title,
+            instruction: step.instruction,
+            tips: step.tips,
+            gotchas: step.gotchas,
+            expectedDuration: step.expected_duration ?? null,
+            citationTimestampStart: step.citation_timestamp_start ?? null,
+            citationTimestampEnd: step.citation_timestamp_end ?? null,
+            citationQuote: step.citation_quote ?? null,
+            confidence: step.confidence != null ? String(step.confidence) : null,
           })),
         );
       }
 
-      // Metrics
-      if (raw.claimed_metrics.length > 0) {
-        await tx.insert(claimedMetrics).values(
-          raw.claimed_metrics.map((m) => ({
-            ideaModelId: idea.id,
-            metricName: m.metric_name,
-            value: m.value,
-            citation: m.citation,
-            verified: m.verified,
+      // Techniques
+      if (raw.techniques.length > 0) {
+        await tx.insert(techniques).values(
+          raw.techniques.map((t) => ({
+            processId: proc.id,
+            name: t.name,
+            description: t.description,
+            implementation: t.implementation ?? null,
+            whenToUse: t.when_to_use ?? null,
+            whenNotToUse: t.when_not_to_use ?? null,
+            citationTimestampStart: t.citation_timestamp_start ?? null,
+            citationTimestampEnd: t.citation_timestamp_end ?? null,
+            citationQuote: t.citation_quote ?? null,
+          })),
+        );
+      }
+
+      // Decision frameworks
+      if (raw.decision_frameworks.length > 0) {
+        await tx.insert(decisionFrameworks).values(
+          raw.decision_frameworks.map((df) => ({
+            processId: proc.id,
+            name: df.name,
+            description: df.description,
+            options: df.options,
+            recommendation: df.recommendation ?? null,
+            citationQuote: df.citation_quote ?? null,
+          })),
+        );
+      }
+
+      // Common mistakes
+      if (raw.common_mistakes.length > 0) {
+        await tx.insert(commonMistakes).values(
+          raw.common_mistakes.map((cm) => ({
+            processId: proc.id,
+            mistake: cm.mistake,
+            consequence: cm.consequence ?? null,
+            fix: cm.fix ?? null,
+            citationQuote: cm.citation_quote ?? null,
           })),
         );
       }
 
       // Tools
-      if (raw.tools_mentioned.length > 0) {
-        await tx.insert(toolsMentioned).values(
-          raw.tools_mentioned.map((tool) => ({
-            ideaModelId: idea.id,
-            toolName: tool,
+      if (raw.tools.length > 0) {
+        await tx.insert(processTools).values(
+          raw.tools.map((tool) => ({
+            processId: proc.id,
+            toolName: tool.tool_name,
+            purpose: tool.purpose ?? null,
+            isRequired: tool.is_required,
+            alternatives: tool.alternatives,
+          })),
+        );
+      }
+
+      // Metrics
+      if (raw.metrics.length > 0) {
+        await tx.insert(processMetrics).values(
+          raw.metrics.map((m) => ({
+            processId: proc.id,
+            metricName: m.metric_name,
+            value: m.value,
+            citation: m.citation ?? null,
+            verified: m.verified,
           })),
         );
       }
 
       // Assumptions
       if (raw.assumptions.length > 0) {
-        await tx.insert(assumptions).values(
+        await tx.insert(processAssumptions).values(
           raw.assumptions.map((a) => ({
-            ideaModelId: idea.id,
+            processId: proc.id,
             statement: a.statement,
             riskLevel: a.risk_level,
-            yourContext: a.your_context,
-          })),
-        );
-      }
-
-      // Category tags
-      if (raw.category_tags.length > 0) {
-        await tx.insert(categoryTags).values(
-          raw.category_tags.map((tag) => ({
-            ideaModelId: idea.id,
-            tag,
+            yourContext: a.your_context ?? null,
           })),
         );
       }
@@ -233,7 +301,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       .where(eq(submissions.id, id));
   });
 
-  // 8. Log status transition
+  // 9. Log status transition
   const finalStatus = requiresReview ? 'pending_review' : 'ingested';
 
   await logAudit({
@@ -244,10 +312,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     actor: 'n8n',
     oldValue: { status: submission.status },
     newValue: { status: finalStatus },
-    metadata: { ideaCount: totalIdeas, requiresReview },
+    metadata: { processCount: totalProcesses, requiresReview },
   });
 
-  // 9. Log Claude extraction API call
+  // 10. Log Claude extraction API call
   await logApiCall({
     submissionId: id,
     stage: 'ingest',
@@ -257,43 +325,31 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     success: true,
   });
 
-  // 10. Auto-trigger ANALYZE for human sources (ingested = no review gate)
+  // 11. Auto-trigger ANALYZE for each extracted process
   if (finalStatus === 'ingested') {
-    for (const ideaId of persistedIdeaIds) {
+    const { triggerProcessAnalyzeWorkflow } = await import('@/lib/n8n/trigger-analyze');
+    for (const processId of persistedProcessIds) {
       try {
-        // Look up the idea model's business_model_type -> framework_variant
-        const [idea] = await db
-          .select({ businessModelType: ideaModels.businessModelType })
-          .from(ideaModels)
-          .where(eq(ideaModels.id, ideaId))
-          .limit(1);
-
-        const [bmt] = idea
-          ? await db
-              .select({ frameworkVariant: businessModelTypes.frameworkVariant })
-              .from(businessModelTypes)
-              .where(eq(businessModelTypes.id, idea.businessModelType))
-              .limit(1)
-          : [undefined];
-
-        const frameworkVariant = bmt?.frameworkVariant ?? 'default';
-
-        await db
-          .update(ideaModels)
-          .set({ analyzeStatus: 'queued', pipelineStage: 'analyze' })
-          .where(eq(ideaModels.id, ideaId));
-
-        await triggerAnalyzeWorkflow({ ideaModelId: ideaId, frameworkVariant });
+        await triggerProcessAnalyzeWorkflow({
+          processId,
+          submissionId: id,
+          category: extractedProcesses[persistedProcessIds.indexOf(processId)]?.category ?? 'unknown',
+        });
       } catch (err) {
-        console.error(`Failed to auto-trigger analyze for idea_model ${ideaId}:`, err);
+        console.error(`Failed to auto-trigger analyze for process ${processId}:`, err);
       }
     }
   }
 
+  // A processing slot just freed up — trigger next queued item(s)
+  drainIngestQueue().catch((err) =>
+    console.error('drainIngestQueue failed after success callback:', err),
+  );
+
   return Response.json({
     ok: true,
     status: finalStatus,
-    ideaCount: totalIdeas,
-    ideaModelIds: persistedIdeaIds,
+    processCount: totalProcesses,
+    processIds: persistedProcessIds,
   });
 }
