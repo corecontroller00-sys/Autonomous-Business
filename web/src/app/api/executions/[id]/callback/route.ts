@@ -168,8 +168,17 @@ export async function POST(
       { executionLogId: id, playbookId: execLog.playbookId },
     );
 
-    // TODO: auto-trigger MONITOR workflow when trigger-monitor.ts is created
-    // await triggerMonitorWorkflow({ executionLogId: id, submissionId });
+    // Auto-trigger MONITOR workflow
+    try {
+      const { triggerMonitorWorkflow } = await import('@/lib/n8n/trigger-monitor');
+      await triggerMonitorWorkflow({
+        executionLogId: id,
+        playbookId: execLog.playbookId,
+        submissionId,
+      });
+    } catch {
+      console.warn('Failed to auto-trigger monitor workflow; can be triggered manually');
+    }
   }
 
   // 7. Log audit
