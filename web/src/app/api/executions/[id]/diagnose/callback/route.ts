@@ -15,6 +15,7 @@ import { apiError } from '@/lib/api/errors';
 import { logAudit } from '@/lib/audit/log';
 import { logApiCall } from '@/lib/audit/api-cost';
 import { recordTransition, getIdeaContext } from '@/lib/orchestrator/transitions';
+import { triggerIterateDecision } from '@/lib/orchestrator/iterate';
 
 // ---------------------------------------------------------------------------
 // POST /api/executions/[id]/diagnose/callback — receive diagnosis results from n8n
@@ -204,14 +205,11 @@ export async function POST(
     );
   }
 
-  // 11. Auto-trigger ITERATE (best-effort; catch if iterate module doesn't exist yet)
+  // 11. Auto-trigger ITERATE (best-effort)
   if (submissionId && diagnosisReportId) {
-    try {
-      const { triggerIterateDecision } = await import('@/lib/orchestrator/iterate');
-      await triggerIterateDecision(submissionId, diagnosisReportId);
-    } catch {
-      console.warn('iterate not available yet; skipping auto-trigger');
-    }
+    triggerIterateDecision(submissionId, diagnosisReportId).catch((err) =>
+      console.error(`Failed to auto-trigger iterate for submission ${submissionId}:`, err),
+    );
   }
 
   return Response.json({ ok: true, diagnosisReportId });
