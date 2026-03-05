@@ -35,6 +35,12 @@ export default function RootLayout({
             <Link href="/dashboard" className="text-sm text-muted-foreground hover:text-foreground transition-colors">
               Dashboard
             </Link>
+            <Link href="/approvals" className="text-sm text-muted-foreground hover:text-foreground transition-colors">
+              Approvals
+            </Link>
+            <Link href="/budget" className="text-sm text-muted-foreground hover:text-foreground transition-colors">
+              Budget
+            </Link>
           </div>
         </nav>
         <main className="max-w-6xl mx-auto px-4 py-8">
