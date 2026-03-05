@@ -29,7 +29,7 @@ describe('Drizzle schema smoke tests', () => {
     expect(values).toContain('rejected');
     expect(values).toContain('unprocessable');
     expect(values).toContain('failed');
-    expect(values).toHaveLength(9);
+    expect(values).toHaveLength(16);
   });
 
   it('pipeline_stage enum has all 8 stages', () => {
