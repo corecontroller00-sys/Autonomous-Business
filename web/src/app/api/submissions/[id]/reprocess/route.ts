@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { eq } from 'drizzle-orm';
 import { db } from '@/lib/db/connection';
-import { submissions } from '@/lib/db/schema';
+import { submissions, sourceDocuments, processes } from '@/lib/db/schema';
 import { apiError } from '@/lib/api/errors';
 import { logAudit } from '@/lib/audit/log';
 import { triggerIngestWorkflow } from '@/lib/n8n/trigger';
@@ -17,26 +17,36 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
 
   if (!submission) return apiError('NOT_FOUND', 'Submission not found', 404);
 
-  if (submission.status !== 'failed' && submission.status !== 'processing') {
+  if (submission.status !== 'failed' && submission.status !== 'processing' && submission.status !== 'queued') {
     return apiError(
       'INVALID_STATUS',
-      `Cannot reprocess a submission with status '${submission.status}'. Expected 'failed' or 'processing'.`,
+      `Cannot reprocess a submission with status '${submission.status}'. Expected 'failed', 'processing', or 'queued'.`,
       409,
     );
   }
 
   const oldStatus = submission.status;
 
-  const [updated] = await db
-    .update(submissions)
-    .set({
-      status: 'queued',
-      processingStartedAt: null,
-      processingWorkerId: null,
-      // retryCount intentionally NOT reset — preserves history
-    })
-    .where(eq(submissions.id, id))
-    .returning();
+  // Clean stale data and reset status atomically
+  const [updated] = await db.transaction(async (tx) => {
+    // Delete processes first — cascade handles all 7 child tables
+    await tx.delete(processes).where(eq(processes.submissionId, id));
+    // Delete source documents
+    await tx.delete(sourceDocuments).where(eq(sourceDocuments.submissionId, id));
+    // Reset submission status
+    return tx
+      .update(submissions)
+      .set({
+        status: 'queued',
+        processingStartedAt: null,
+        processingWorkerId: null,
+        processingCompletedAt: null,
+        statusReason: null,
+        // retryCount intentionally NOT reset — preserves history
+      })
+      .where(eq(submissions.id, id))
+      .returning();
+  });
 
   await logAudit({
     eventType: 'manual_reprocess',
