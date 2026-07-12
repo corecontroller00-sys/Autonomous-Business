@@ -5,3 +5,9 @@
 node_modules/
 .firecrawl/
 .worktrees/
+
+# Local debug/session artifacts
+.playwright-mcp/
+exec_6132.txt
+snapshot.md
+/*.png
