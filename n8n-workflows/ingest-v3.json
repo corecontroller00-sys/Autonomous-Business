@@ -1,0 +1,368 @@
+{
+  "name": "INGEST v3",
+  "nodes": [
+    {
+      "id": "d3608bcf-e7ad-0f3b-87a9-2b1281917f0d",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ],
+      "webhookId": "018692b9-d3ee-d81d-45a9-bae659c02fd4",
+      "parameters": {
+        "path": "ingest",
+        "httpMethod": "POST",
+        "responseMode": "onReceived",
+        "options": {}
+      }
+    },
+    {
+      "id": "3c6d164b-a7bb-a642-96a0-38888762cf8c",
+      "name": "SSH — yt-dlp Extract",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        460,
+        300
+      ],
+      "credentials": {
+        "sshPassword": {
+          "id": "9mMCPfH4EiQ4Ky5l",
+          "name": "SSH Password account"
+        }
+      },
+      "parameters": {
+        "command": "={{ \"& 'C:\\\\PROGRA~1\\\\Git\\\\bin\\\\bash.exe' '/c/scripts/ytdlp-extract.sh' '\" + $json.body.url + \"'\" }}",
+        "options": {}
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "6d81234c-2ead-9081-7a0e-2579b6affb92",
+      "name": "Parse yt-dlp Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const sshResult = $input.first().json;\n\n// Guard: SSH command failed (non-zero exit code)\nif (sshResult.code !== 0) {\n  throw new Error(\n    `yt-dlp failed with exit code ${sshResult.code}. ` +\n    `stderr: ${(sshResult.stderr || '').slice(0, 300)}. ` +\n    `stdout: ${(sshResult.stdout || '').slice(0, 300)}`\n  );\n}\n\nconst stdout = sshResult.stdout || '';\nconst webhookBody = $('Webhook').first().json.body;\n\n// Parse metadata line\nconst metaMatch = stdout.match(/META:([^\\n]+)/);\nif (!metaMatch) throw new Error('yt-dlp metadata not found. stdout: ' + stdout.slice(0, 300));\n\nconst parts = metaMatch[1].split('|||');\nconst videoId = (parts[0] || '').trim();\nconst title = (parts[1] || '').trim();\nconst channelName = (parts[2] || '').trim();\nconst uploadDate = (parts[3] || '').trim();\nconst duration = parseInt(parts[4] || '0') || 0;\n\n// Extract transcript (everything after separator)\nconst sepIdx = stdout.indexOf('---TRANSCRIPT---\\n');\nlet transcript = null;\nlet transcriptAvailable = false;\n\nif (sepIdx >= 0) {\n  const raw = stdout.slice(sepIdx + '---TRANSCRIPT---\\n'.length).trim();\n  if (raw && raw !== 'TRANSCRIPT_UNAVAILABLE') {\n    transcript = raw;\n    transcriptAvailable = true;\n  }\n}\n\nreturn [{\n  json: {\n    videoId,\n    title,\n    channelName,\n    uploadDate,\n    duration,\n    transcript,\n    transcriptAvailable,\n    submissionId: webhookBody.submission_id,\n    submissionUrl: webhookBody.url,\n    submissionSource: webhookBody.source,\n    annotations: webhookBody.annotations || null\n  }\n}];\n"
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "d6601d76-8c62-1dd5-b01d-c9fddf70f9c7",
+      "name": "HTTP — Persist Source Document",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        900,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=http://host.docker.internal:3001/api/submissions/{{ $json.submissionId }}/source-document",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Callback-Secret",
+              "value": "__CALLBACK_SECRET__"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ video_id: $json.videoId, title: $json.title, channel_name: $json.channelName, upload_date: $json.uploadDate, duration_seconds: $json.duration, raw_content: $json.transcript || '', content_format: 'srt', transcript_unavailable: !$json.transcriptAvailable }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "4e94441e-88e6-2f32-1f1b-37790de14d63",
+      "name": "Build Extraction Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const fs = require('node:fs');\n\nconst ytdlp = $('Parse yt-dlp Output').first().json;\nconst webhook = $('Webhook').first().json.body;\n// Input is the HTTP — Persist Source Document response ({ ok, source_document_id })\nconst sourceDoc = $input.first().json;\n\n// Format upload date as YYYY-MM-DD\nlet publishedDate = 'Unknown';\nif (ytdlp.uploadDate && ytdlp.uploadDate.length === 8) {\n  publishedDate = `${ytdlp.uploadDate.slice(0,4)}-${ytdlp.uploadDate.slice(4,6)}-${ytdlp.uploadDate.slice(6,8)}`;\n}\n\nconst PROMPT_TEMPLATE = `You are a **Process Extraction Specialist** — you read source material and produce a library of executable processes. Each process is a standalone, actionable procedure for accomplishing a specific business task.\n\nYou do not evaluate whether processes are good or bad. You extract what the source describes, rate instructional depth honestly, and cite everything.\n\nYour output feeds a pipeline where errors compound across 7 subsequent stages. Every summarized-away instruction, every inflated depth score, every missing technique degrades every decision downstream. Be rigorous. Be detailed. Be honest.\n\n---\n\nAnnotations: {{annotations}}\n\n---\n\nSource Context:\n- URL: {{source_url}}\n- Creator: {{source_creator}}\n- Published date: {{source_published_date}}\n- Source type: {{source_type}}\n\nFor youtube_video sources, citation timestamps use MM:SS format.\n\n---\n\nPhase 1 — Source-Level Classification:\nClassify the overall source (not individual processes):\n- business_model_type: service | ecommerce | content_creator | marketplace | saas | community | devtool | other\n- classification_confidence: 0.0-1.0 (below 0.3 = other)\n- summary: max 500 chars — what does the source cover?\n- category_tags: 3-7 freeform tags\n- time_sensitivity: evergreen | trending | time_boxed | unknown\n- market_window_deadline: date if time_boxed, else null\n\nPhase 2 — Process Identification:\nScan for every distinct standalone process. Different goals = different processes. A source about \"starting a dropshipping store\" might contain: product sourcing (detailed), store setup (detailed), Facebook ads (overview), email marketing (barely mentioned) = 4 processes.\n\nPhase 3 — Depth Scoring (0.0-1.0 per process):\n- 0.8-1.0: Comprehensive — detailed steps, tips, gotchas, techniques, decision frameworks. Executable from this source alone.\n- 0.5-0.79: Substantial — main steps with some specifics, but gaps remain.\n- 0.2-0.49: Overview — high level what-to-do without how.\n- 0.0-0.19: Mentioned in passing.\nDEPTH HONESTY IS CRITICAL. A video great on sourcing (0.9) but hand-wavy on marketing (0.15) should reflect that asymmetry.\n\nPhase 4 — Rich Extraction Per Process:\nFor each process, assign: name, category (infrastructure/tooling/market_research/audience_building/content_creation/lead_generation/outreach/conversion/pricing/fulfillment/distribution/retention/analytics/operations/other), goal, depth_score, prerequisites[], expected_outcome.\n\nThen extract:\n- steps: step_number, title, instruction (ACTUAL HOW-TO not summary — \"Go to AliExpress, search keyword, filter by 4+ stars\" NOT \"Find a supplier\"), tips[], gotchas[], expected_duration, citation_timestamp_start/end, citation_quote, confidence\n- techniques: name, description, implementation, when_to_use, when_not_to_use, citation_*\n- decision_frameworks: name, description, options[{option, pros[], cons[], when_best}], recommendation, citation_quote\n- common_mistakes: mistake, consequence, fix, citation_quote\n- tools: tool_name, purpose, is_required, alternatives[]\n- metrics: metric_name, value (string), citation, verified (always false)\n- assumptions: statement, risk_level (high/medium/low), your_context\n\nRULES:\n- Every step MUST have a citation. Do not merge steps. Do not add steps not in source.\n- instruction field = actual how-to, not summary.\n- citation_quote: max 100 characters. Trim longer quotes.\n- Keep total output under 25,000 tokens. Prioritize high-depth processes.\n- For processes with depth_score < 0.2, include only name/category/goal/depth_score — omit steps/techniques/etc.\n- Omit null/empty optional fields instead of including them as null.\n\n---\n\nCRITICAL: Return ONLY a single valid JSON object. No preamble. No markdown. No commentary. No \"Part 1/2\". Start your response with { and end with }.\n\n{\"source_metadata\": {\"business_model_type\": \"\", \"classification_confidence\": 0.0, \"summary\": \"\", \"category_tags\": [], \"time_sensitivity\": \"\", \"market_window_deadline\": null}, \"processes\": [{\"name\": \"\", \"category\": \"\", \"goal\": \"\", \"depth_score\": 0.0, \"prerequisites\": [], \"expected_outcome\": \"\", \"citation_timestamp_start\": null, \"citation_timestamp_end\": null, \"steps\": [{\"step_number\": 1, \"title\": \"\", \"instruction\": \"\", \"tips\": [], \"gotchas\": [], \"expected_duration\": null, \"citation_timestamp_start\": null, \"citation_timestamp_end\": null, \"citation_quote\": \"\", \"confidence\": 0.0}], \"techniques\": [], \"decision_frameworks\": [], \"common_mistakes\": [], \"tools\": [], \"metrics\": [], \"assumptions\": []}]}\n\n---\n\nSource Transcript:\n\n{{transcript}}`;\n\nconst transcript = ytdlp.transcript || '(No transcript available)';\n\nconst prompt = PROMPT_TEMPLATE\n  .replace('{{annotations}}', webhook.annotations || 'None provided')\n  .replace('{{source_url}}', webhook.url)\n  .replace('{{source_creator}}', ytdlp.channelName || 'Unknown')\n  .replace('{{source_published_date}}', publishedDate)\n  .replace('{{source_type}}', 'youtube_video')\n  .replace('{{transcript}}', transcript);\n\n// Write prompt file directly to shared volume (avoids ARG_MAX / E2BIG on large transcripts)\nconst promptPath = `/data/shared/prompt_${webhook.submission_id}.txt`;\nfs.writeFileSync(promptPath, prompt, 'utf-8');\n\nreturn [{ json: { prompt, submissionId: webhook.submission_id, promptPath, sourceDocumentId: sourceDoc.source_document_id, promptBuiltAt: Date.now() } }];\n"
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "7e463efe-fc1b-13f7-1eb8-0f8b6cb7d09b",
+      "name": "SSH — Claude CLI",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        1340,
+        300
+      ],
+      "credentials": {
+        "sshPassword": {
+          "id": "9mMCPfH4EiQ4Ky5l",
+          "name": "SSH Password account"
+        }
+      },
+      "parameters": {
+        "command": "={{ \"& 'C:\\\\PROGRA~1\\\\Git\\\\bin\\\\bash.exe' '/c/scripts/claude-phase.sh' '/c/host-n8n-supabase/shared/prompt_\" + $('Build Extraction Prompt').first().json.submissionId + \".txt' '5' '900' 'claude-sonnet-4-6'\" }}",
+        "options": {}
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "39e0c7da-cbff-b7cc-08d8-a9c53d6b2682",
+      "name": "Parse Claude Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const sshResult = $input.first().json;\r\n\r\n// Guard: SSH command failed (non-zero exit code)\r\nif (sshResult.code !== 0) {\r\n  throw new Error(\r\n    `Claude CLI failed with exit code ${sshResult.code}. ` +\r\n    `stderr: ${(sshResult.stderr || '').slice(0, 300)}. ` +\r\n    `stdout: ${(sshResult.stdout || '').slice(0, 300)}`\r\n  );\r\n}\r\n\r\nconst stdout = (sshResult.stdout || '').trim();\r\nconst startTime = $('Build Extraction Prompt').first().json.promptBuiltAt || Date.now();\r\nconst extractionDurationMs = Date.now() - startTime;\r\n\r\nlet sourceMetadata;\r\nlet extractedProcesses;\r\ntry {\r\n  // Claude CLI --output-format json returns { \"type\": \"result\", \"result\": \"<text>\" }\r\n  const outer = JSON.parse(stdout);\r\n  const resultText = (typeof outer.result === 'string') ? outer.result : stdout;\r\n\r\n  // Try direct parse first\r\n  let parsed;\r\n  try {\r\n    parsed = JSON.parse(resultText);\r\n  } catch {\r\n    // Fall back 1: strip markdown fences\r\n    const fenceMatch = resultText.match(/```(?:json)?\\n?([\\s\\S]+?)\\n?```/);\r\n    if (fenceMatch) {\r\n      try { parsed = JSON.parse(fenceMatch[1]); } catch {}\r\n    }\r\n    // Fall back 2: extract JSON object from text with preamble\r\n    // Find first { that looks like our expected JSON structure\r\n    if (!parsed) {\r\n      const jsonStart = resultText.indexOf('{\"source_metadata\"');\r\n      if (jsonStart >= 0) {\r\n        // Find matching closing brace by counting braces\r\n        let depth = 0;\r\n        let jsonEnd = -1;\r\n        for (let i = jsonStart; i < resultText.length; i++) {\r\n          if (resultText[i] === '{') depth++;\r\n          else if (resultText[i] === '}') { depth--; if (depth === 0) { jsonEnd = i + 1; break; } }\r\n        }\r\n        if (jsonEnd > jsonStart) {\r\n          try { parsed = JSON.parse(resultText.slice(jsonStart, jsonEnd)); } catch {}\r\n        }\r\n      }\r\n    }\r\n    // Fall back 3: find any top-level JSON object with source_metadata key\r\n    if (!parsed) {\r\n      const anyJsonMatch = resultText.match(/\\{[\\s\\S]*\"source_metadata\"[\\s\\S]*\"processes\"[\\s\\S]*\\}/);\r\n      if (anyJsonMatch) {\r\n        try { parsed = JSON.parse(anyJsonMatch[0]); } catch {}\r\n      }\r\n    }\r\n    if (!parsed) {\r\n      throw new Error('Could not parse inner JSON from Claude result');\r\n    }\r\n  }\r\n  sourceMetadata = parsed.source_metadata || {};\r\n  extractedProcesses = parsed.processes || [];\r\n} catch (e) {\r\n  throw new Error(`Claude output parse failed: ${e.message}. stdout (first 500): ${stdout.slice(0, 500)}`);\r\n}\r\n\r\nconst ytdlp = $('Parse yt-dlp Output').first().json;\r\nconst webhook = $('Webhook').first().json.body;\r\nconst sourceDocId = $('Build Extraction Prompt').first().json.sourceDocumentId;\r\n\r\nreturn [{\r\n  json: {\r\n    submissionId: webhook.submission_id,\r\n    videoId: ytdlp.videoId,\r\n    sourceDocumentId: sourceDocId,\r\n    sourceMetadata,\r\n    processes: extractedProcesses,\r\n    extractionDurationMs\r\n  }\r\n}];\r\n"
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "f8b94164-e79d-0754-1189-26a3afb06194",
+      "name": "HTTP — Callback to Next.js",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1780,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=http://host.docker.internal:3001/api/submissions/{{ $('Webhook').first().json.body.submission_id }}/callback",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Callback-Secret",
+              "value": "__CALLBACK_SECRET__"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.error ? { submission_id: $('Webhook').first().json.body.submission_id, error: true, error_message: $json.error_message } : { submission_id: $json.submissionId, video_id: $json.videoId, source_document_id: $json.sourceDocumentId, extraction_result: { source_metadata: $json.sourceMetadata, processes: $json.processes }, metadata: { extraction_duration_ms: $json.extractionDurationMs } }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "ba328948-72a2-8da7-dcdb-74e73a812a8c",
+      "name": "HTTP — Log Run",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        2000,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:3001/api/internal/n8n-runs",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Callback-Secret",
+              "value": "__CALLBACK_SECRET__"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify(Object.assign({ workflow_name: 'INGEST v3', workflow_id: $workflow.id, execution_id: String($execution.id), stage: 'ingest', status: $('Build Error Payload').isExecuted ? 'failed' : 'success', submission_id: $('Webhook').first().json.body.submission_id }, $('Build Error Payload').isExecuted ? { error_message: String($('Build Error Payload').first().json.error_message || 'Workflow error').slice(0, 500) } : {}, (!$('Build Error Payload').isExecuted && $('Parse Claude Output').first().json.extractionDurationMs != null) ? { duration_ms: $('Parse Claude Output').first().json.extractionDurationMs } : {})) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "f16c3746-1486-7994-8b57-2fb58c45002d",
+      "name": "Build Error Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        560
+      ],
+      "parameters": {
+        "jsCode": "const webhook = $('Webhook').first().json.body;\nconst item = $input.first().json || {};\nconst rawError = item.error;\nconst message =\n  typeof rawError === 'string' ? rawError :\n  (rawError && rawError.message) ? rawError.message :\n  (item.error_message || 'n8n INGEST workflow error (no detail available)');\n\nreturn [{\n  json: {\n    submission_id: webhook.submission_id,\n    submissionId: webhook.submission_id,\n    error: true,\n    error_message: String(message).slice(0, 500),\n  },\n}];"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "SSH — yt-dlp Extract",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SSH — yt-dlp Extract": {
+      "main": [
+        [
+          {
+            "node": "Parse yt-dlp Output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Error Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse yt-dlp Output": {
+      "main": [
+        [
+          {
+            "node": "HTTP — Persist Source Document",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Error Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP — Persist Source Document": {
+      "main": [
+        [
+          {
+            "node": "Build Extraction Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Error Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Extraction Prompt": {
+      "main": [
+        [
+          {
+            "node": "SSH — Claude CLI",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Error Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SSH — Claude CLI": {
+      "main": [
+        [
+          {
+            "node": "Parse Claude Output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Error Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Claude Output": {
+      "main": [
+        [
+          {
+            "node": "HTTP — Callback to Next.js",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Error Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP — Callback to Next.js": {
+      "main": [
+        [
+          {
+            "node": "HTTP — Log Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Error Payload": {
+      "main": [
+        [
+          {
+            "node": "HTTP — Callback to Next.js",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

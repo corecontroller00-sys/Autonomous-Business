@@ -1,0 +1,100 @@
+00:00:01	To be 18 and have a  Lamborghini.
+00:00:04	Honestly, it feels kind of  awesome.
+00:00:08	I think a lot of people will  use age as something that is
+00:00:12	a self-limiting belief,  but I didn't buy into any of
+00:00:16	that. When I've wanted to do  something,
+00:00:18	I will just go and do it.
+00:00:20	This has helped me with  learning to code at such an
+00:00:22	early age, getting into  entrepreneurship at such an
+00:00:24	early age, and then anything  else along the way.
+00:00:28	My name is Zach Yadegari.
+00:00:29	I'm 18 years old and the  co-founder and CEO of Cal
+00:00:33	AI, an app where you can  just take a picture of your
+00:00:36	food and then it will  automatically calculate the
+00:00:38	calories and macros for you.
+00:00:40	My app brings in about $1.4  million a month after the
+00:00:44	app stores cut.
+00:00:56	We reinvest most of the  money back into the app from
+00:00:59	Cal AI. But whenever there's  enough cash left over,
+00:01:07	we will pay out dividends to  ourselves.
+00:01:09	Most recently,  I personally was paid
+00:01:11	$100,000 from dividends.
+00:01:18	Most of the money I've made  from the app so far I've
+00:01:21	actually spent.
+00:01:22	I recently bought a  Lamborghini,
+00:01:24	which, you know,  some will say it's an
+00:01:27	irresponsible thing to buy  at my age.
+00:01:34	But I think that it's always  something I've dreamed of
+00:01:37	getting, and it's only going  to have diminishing returns
+00:01:39	as I get older.
+00:01:40	I'm not that materialistic.  I don't have many things
+00:01:42	that I plan to buy past  that,
+00:01:44	and therefore I'm probably  going to just start saving.
+00:01:51	A few years ago I started  working out.
+00:01:54	I was a really skinny kid  growing up and I wanted to
+00:01:56	put on muscle. Honestly,  to impress girls at my
+00:01:59	school. So I started going  to the gym,
+00:02:01	weightlifting and didn't  really see any results.
+00:02:04	And so after getting some  advice from someone at the
+00:02:06	gym, I downloaded one of the  most popular apps at the
+00:02:09	time. I started using it and  three days in I quit.
+00:02:14	And that's because the app  required me to weigh my food
+00:02:17	on a scale, type in  everything I was eating.
+00:02:20	It was unsustainable for my  lifestyle.
+00:02:22	Fast forward about a year or  two,
+00:02:24	and ChatGPT and all these  other AI technologies
+00:02:27	started releasing.
+00:02:29	And so, along with my  co-founders,
+00:02:30	we hypothesized that we  could build an app where you
+00:02:33	could just take a picture  and the AI will do all the
+00:02:36	work for you. And we  launched it.
+00:02:39	The response immediately was  very positive.
+00:02:42	That's when we knew we had  something good on our hands
+00:02:45	and we decided to go all in.
+00:02:52	And so, along with Henry,  my CTO,
+00:02:55	we decided let's spend the  summer doing everything we
+00:02:58	can to make this app  actually succeed.
+00:03:01	And so we moved to San  Francisco for the month of
+00:03:04	July. We stayed there for a  month,
+00:03:07	lived in a hacker house,  basically slept in the
+00:03:10	office, and I think that  month was the real turning
+00:03:13	point. That's when we  started making our first
+00:03:15	real hires, started building  up a team,
+00:03:18	and got into a really good  rhythm that would carry us
+00:03:21	throughout the next year.
+00:03:26	I have three co-founders  with Cal AI.
+00:03:43	It was a lot juggling high  school and running Cal AI at
+00:03:46	the same time. In the past,  all of the projects I had
+00:03:49	been working on were always  side projects to me.
+00:03:51	I would put school first.
+00:03:52	If I had a test to study  for,
+00:03:54	I would study for the test  and then I would work on the
+00:03:56	app. But Cal AI,  for the first time I would
+00:03:59	prioritize. I would put in  on average 40 hours a week
+00:04:03	into Cal AI on top of  school,
+00:04:05	often working while in  school.
+00:04:07	Took my APs this week.
+00:04:09	AP tests. Sat for 12 hours  total doing nothing,
+00:04:13	I don't care. There are more  important things to discuss.
+00:04:16	Basically, I didn't even  take my AP tests.
+00:04:19	I didn't think I was going  to go to college at this
+00:04:21	point, so I just sat there  and didn't take a single
+00:04:24	one. Our special sauce at  Cal AI,
+00:04:26	what we really do right is  influencer marketing,
+00:04:29	and that's where a far  majority of our spending
+00:04:32	goes to. We have many  competitors.
+00:04:34	These apps are the reason  that we started Cal AI.
+00:04:37	It's because they suck.
+00:04:38	There are many  misconceptions about Cal AI
+00:04:41	and what AI can do.
+00:04:43	Some of our users expect it  to have x ray vision,
+00:04:46	where if you take a picture  of a bowl of food and you
+00:04:48	hid things at the bottom of  the bowl,
+00:04:50	it's going to pick it up.
+00:04:52	It won't. You have to make  sure every ingredient is
+00:04:54	clearly in frame,  and we try to teach the
+00:04:57	users early on in the app's  tutorial how to use the
+00:05:01	scanner the most  effectively.
+00:05:07	All refunds are handled by  Apple directly.
+00:05:10	We don't process payments  ourselves within the app,
+00:05:13	and that's a common  misconception of many users,

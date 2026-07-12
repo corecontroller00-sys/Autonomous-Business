@@ -5,7 +5,7 @@ export async function logAudit(params: {
   eventType: string;
   entityType: string;
   entityId: string;
-  stage?: 'ingest' | 'analyze' | 'research' | 'synthesize' | 'execute' | 'monitor' | 'diagnose' | 'iterate';
+  stage?: 'ingest' | 'analyze' | 'research' | 'synthesize' | 'plan_revision' | 'execute' | 'monitor' | 'diagnose' | 'iterate';
   actor?: string;
   oldValue?: Record<string, unknown>;
   newValue?: Record<string, unknown>;

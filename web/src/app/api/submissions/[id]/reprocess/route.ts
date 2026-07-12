@@ -4,7 +4,7 @@ import { db } from '@/lib/db/connection';
 import { submissions, sourceDocuments, processes } from '@/lib/db/schema';
 import { apiError } from '@/lib/api/errors';
 import { logAudit } from '@/lib/audit/log';
-import { triggerIngestWorkflow } from '@/lib/n8n/trigger';
+import { checkProcessingLimit, claimAndTrigger } from '@/lib/api/processing-limit';
 
 export async function POST(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -58,12 +58,13 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
     newValue: { status: 'queued' },
   });
 
-  await triggerIngestWorkflow({
-    id: updated.id,
-    url: updated.url,
-    source: updated.source,
-    annotations: updated.annotations ?? undefined,
-  });
+  // Check processing concurrency limit, then trigger n8n if a slot is available
+  let responseStatus = updated.status;
+  const limitCheck = await checkProcessingLimit('ingest');
+  if (limitCheck.allowed) {
+    const triggered = await claimAndTrigger(updated);
+    if (triggered) responseStatus = 'processing';
+  }
 
-  return Response.json({ id: updated.id, status: updated.status });
+  return Response.json({ id: updated.id, status: responseStatus });
 }

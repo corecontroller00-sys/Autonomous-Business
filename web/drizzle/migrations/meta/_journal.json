@@ -15,6 +15,69 @@
       "when": 1772652910436,
       "tag": "0001_stiff_emma_frost",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1772682966418,
+      "tag": "0002_lethal_shadowcat",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1772870400000,
+      "tag": "0003_processing_limits",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1772736402934,
+      "tag": "0004_clumsy_mysterio",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1772811678238,
+      "tag": "0005_thin_riptide",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1783795219084,
+      "tag": "0006_wealthy_spacker_dave",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1783796135143,
+      "tag": "0007_pale_earthquake",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1783796863816,
+      "tag": "0008_next_sumo",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1783846297817,
+      "tag": "0009_chubby_shinko_yamashiro",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1783848395069,
+      "tag": "0010_nosy_shadowcat",
+      "breakpoints": true
     }
   ]
 }

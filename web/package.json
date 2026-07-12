@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "next dev -p 3001",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
@@ -12,6 +12,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:seed-dev": "tsx src/lib/db/seed-dev.ts",
+    "import:cowork": "tsx scripts/cowork-import/import-cowork-package.ts",
     "db:reset": "tsx src/lib/db/reset.ts"
   },
   "dependencies": {
@@ -19,8 +20,10 @@
     "clsx": "^2.1.1",
     "drizzle-orm": "^0.45.1",
     "drizzle-zod": "^0.8.3",
+    "fflate": "^0.8.3",
     "lucide-react": "^0.576.0",
     "next": "16.1.6",
+    "pg": "^8.20.0",
     "postgres": "^3.4.8",
     "radix-ui": "^1.4.3",
     "react": "19.2.3",

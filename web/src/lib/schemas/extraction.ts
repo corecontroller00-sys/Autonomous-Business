@@ -1,45 +1,112 @@
 import { z } from 'zod';
 
-export const claimedProcessStepSchema = z.object({
+// ============================================================================
+// Process-centric extraction schemas (v2)
+// ============================================================================
+
+export const processStepSchema = z.object({
   step_number: z.number().int().positive(),
-  description: z.string(),
-  category: z.enum([
-    'infrastructure',
-    'tooling',
-    'market_research',
-    'audience_building',
-    'content_creation',
-    'lead_generation',
-    'outreach',
-    'conversion',
-    'pricing',
-    'fulfillment',
-    'distribution',
-    'retention',
-    'analytics',
-    'operations',
-    'other',
-  ]),
-  citation_timestamp_start: z.string().nullable(),
-  citation_timestamp_end: z.string().nullable(),
-  citation_quote: z.string().transform(s => s.slice(0, 300)),
-  confidence: z.number().min(0).max(1),
+  title: z.string(),
+  instruction: z.string(),
+  tips: z.array(z.string()).default([]),
+  gotchas: z.array(z.string()).default([]),
+  expected_duration: z.string().nullable().optional(),
+  citation_timestamp_start: z.string().nullable().optional(),
+  citation_timestamp_end: z.string().nullable().optional(),
+  citation_quote: z.string().nullable().optional(),
+  confidence: z.number().min(0).max(1).nullable().optional(),
 });
 
-export const claimedMetricSchema = z.object({
+export const techniqueSchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  implementation: z.string().nullable().optional(),
+  when_to_use: z.string().nullable().optional(),
+  when_not_to_use: z.string().nullable().optional(),
+  citation_timestamp_start: z.string().nullable().optional(),
+  citation_timestamp_end: z.string().nullable().optional(),
+  citation_quote: z.string().nullable().optional(),
+});
+
+export const decisionFrameworkOptionSchema = z.object({
+  option: z.string(),
+  pros: z.array(z.string()).default([]),
+  cons: z.array(z.string()).default([]),
+  when_best: z.string().nullable().optional(),
+});
+
+export const decisionFrameworkSchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  options: z.array(decisionFrameworkOptionSchema),
+  recommendation: z.string().nullable().optional(),
+  citation_quote: z.string().nullable().optional(),
+});
+
+export const commonMistakeSchema = z.object({
+  mistake: z.string(),
+  consequence: z.string().nullable().optional(),
+  fix: z.string().nullable().optional(),
+  citation_quote: z.string().nullable().optional(),
+});
+
+export const processToolSchema = z.object({
+  tool_name: z.string(),
+  purpose: z.string().nullable().optional(),
+  is_required: z.boolean().default(false),
+  alternatives: z.array(z.string()).default([]),
+});
+
+export const processMetricSchema = z.object({
   metric_name: z.string(),
   value: z.string(),
-  citation: z.string(),
+  citation: z.string().nullable().optional(),
   verified: z.boolean().default(false),
 });
 
-export const assumptionSchema = z.object({
+export const processAssumptionSchema = z.object({
   statement: z.string(),
   risk_level: z.enum(['high', 'medium', 'low']),
-  your_context: z.string(),
+  your_context: z.string().nullable().optional(),
 });
 
-export const ideaModelSchema = z.object({
+export const stepCategoryEnum = z.enum([
+  'infrastructure',
+  'tooling',
+  'market_research',
+  'audience_building',
+  'content_creation',
+  'lead_generation',
+  'outreach',
+  'conversion',
+  'pricing',
+  'fulfillment',
+  'distribution',
+  'retention',
+  'analytics',
+  'operations',
+  'other',
+]);
+
+export const processSchema = z.object({
+  name: z.string(),
+  category: stepCategoryEnum,
+  goal: z.string(),
+  depth_score: z.number().min(0).max(1),
+  prerequisites: z.array(z.string()).default([]),
+  expected_outcome: z.string().nullable().optional(),
+  citation_timestamp_start: z.string().nullable().optional(),
+  citation_timestamp_end: z.string().nullable().optional(),
+  steps: z.array(processStepSchema).default([]),
+  techniques: z.array(techniqueSchema).default([]),
+  decision_frameworks: z.array(decisionFrameworkSchema).default([]),
+  common_mistakes: z.array(commonMistakeSchema).default([]),
+  tools: z.array(processToolSchema).default([]),
+  metrics: z.array(processMetricSchema).default([]),
+  assumptions: z.array(processAssumptionSchema).default([]),
+});
+
+export const sourceMetadataSchema = z.object({
   business_model_type: z.enum([
     'service',
     'ecommerce',
@@ -51,18 +118,15 @@ export const ideaModelSchema = z.object({
     'other',
   ]),
   classification_confidence: z.number().min(0).max(1),
-  summary: z.string().transform(s => s.slice(0, 500)),
-  claimed_process: z.array(claimedProcessStepSchema),
-  claimed_metrics: z.array(claimedMetricSchema),
-  tools_mentioned: z.array(z.string()),
-  assumptions: z.array(assumptionSchema),
-  category_tags: z.array(z.string()),
+  summary: z.string().transform((s) => s.slice(0, 500)),
+  category_tags: z.array(z.string()).default([]),
   time_sensitivity: z.enum(['evergreen', 'trending', 'time_boxed', 'unknown']),
-  market_window_deadline: z.string().nullable(),
+  market_window_deadline: z.string().nullable().optional(),
 });
 
 export const extractionResponseSchema = z.object({
-  idea_models: z.array(ideaModelSchema),
+  source_metadata: sourceMetadataSchema,
+  processes: z.array(processSchema),
 });
 
 // Callback payload from n8n
@@ -75,6 +139,7 @@ export const callbackPayloadSchema = z.object({
     .object({
       transcript_duration_ms: z.number().optional(),
       extraction_duration_ms: z.number().optional(),
+      total_cost_usd: z.number().optional(),
     })
     .optional(),
   // Error case
@@ -82,9 +147,15 @@ export const callbackPayloadSchema = z.object({
   error_message: z.string().optional(),
 });
 
-export type ClaimedProcessStep = z.infer<typeof claimedProcessStepSchema>;
-export type ClaimedMetric = z.infer<typeof claimedMetricSchema>;
-export type Assumption = z.infer<typeof assumptionSchema>;
-export type IdeaModelExtraction = z.infer<typeof ideaModelSchema>;
+// TypeScript types
+export type ProcessStepExtraction = z.infer<typeof processStepSchema>;
+export type TechniqueExtraction = z.infer<typeof techniqueSchema>;
+export type DecisionFrameworkExtraction = z.infer<typeof decisionFrameworkSchema>;
+export type CommonMistakeExtraction = z.infer<typeof commonMistakeSchema>;
+export type ProcessToolExtraction = z.infer<typeof processToolSchema>;
+export type ProcessMetricExtraction = z.infer<typeof processMetricSchema>;
+export type ProcessAssumptionExtraction = z.infer<typeof processAssumptionSchema>;
+export type ProcessExtraction = z.infer<typeof processSchema>;
+export type SourceMetadata = z.infer<typeof sourceMetadataSchema>;
 export type ExtractionResponse = z.infer<typeof extractionResponseSchema>;
 export type CallbackPayload = z.infer<typeof callbackPayloadSchema>;
