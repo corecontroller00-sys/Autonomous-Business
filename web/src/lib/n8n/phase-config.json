@@ -1,0 +1,92 @@
+{
+  "ingest": {
+    "maxTurns": 5,
+    "timeoutSeconds": 900,
+    "model": "claude-sonnet-4-6",
+    "webhookPath": "ingest",
+    "callbackPath": "/api/submissions/{submissionId}/callback",
+    "promptTemplate": "01-ingest.md",
+    "stuckAfterMinutes": 30
+  },
+  "analyze": {
+    "maxTurns": 5,
+    "timeoutSeconds": 600,
+    "model": "claude-sonnet-4-6",
+    "webhookPath": "claude-phase",
+    "callbackPath": "/api/processes/{processId}/analyze/callback",
+    "promptTemplate": "02-analyze.md",
+    "stuckAfterMinutes": 25
+  },
+  "research": {
+    "maxTurns": 50,
+    "timeoutSeconds": 1800,
+    "model": "claude-sonnet-4-6",
+    "webhookPath": "claude-phase",
+    "callbackPath": "/api/submissions/{submissionId}/research/callback",
+    "promptTemplate": "03-research.md",
+    "stuckAfterMinutes": 45
+  },
+  "synthesize": {
+    "maxTurns": 5,
+    "timeoutSeconds": 900,
+    "model": "claude-sonnet-4-6",
+    "webhookPath": "claude-phase",
+    "callbackPath": "/api/submissions/{submissionId}/synthesize/callback",
+    "promptTemplate": "04-synthesize.md",
+    "stuckAfterMinutes": 30
+  },
+  "plan_revision": {
+    "maxTurns": 5,
+    "timeoutSeconds": 600,
+    "model": "claude-sonnet-4-6",
+    "webhookPath": "claude-phase",
+    "callbackPath": "/api/revisions/{revisionId}/plan/callback",
+    "promptTemplate": "08-iterate-plan-revision.md",
+    "stuckAfterMinutes": 25
+  },
+  "execute": {
+    "maxTurns": 5,
+    "timeoutSeconds": 900,
+    "model": "claude-sonnet-4-6",
+    "webhookPath": "claude-phase",
+    "callbackPath": "/api/executions/{executionLogId}/callback",
+    "promptTemplate": "05-execute.md",
+    "stuckAfterMinutes": 30
+  },
+  "monitor": {
+    "maxTurns": 5,
+    "timeoutSeconds": 600,
+    "model": "claude-sonnet-4-6",
+    "webhookPath": "claude-phase",
+    "callbackPath": "/api/executions/{executionLogId}/monitor/callback",
+    "promptTemplate": "06-monitor.md",
+    "stuckAfterMinutes": 25
+  },
+  "diagnose": {
+    "maxTurns": 5,
+    "timeoutSeconds": 600,
+    "model": "claude-sonnet-4-6",
+    "webhookPath": "claude-phase",
+    "callbackPath": "/api/executions/{executionLogId}/diagnose/callback",
+    "promptTemplate": "07-diagnose.md",
+    "stuckAfterMinutes": 25
+  },
+  "retrospective": {
+    "maxTurns": 5,
+    "timeoutSeconds": 600,
+    "model": "claude-sonnet-4-6",
+    "webhookPath": "claude-phase",
+    "callbackPath": "/api/scheduler/retrospective/callback",
+    "promptTemplate": "09-retrospective.md",
+    "stuckAfterMinutes": 25
+  },
+  "workflow_gen": {
+    "maxTurns": 5,
+    "timeoutSeconds": 1200,
+    "model": "claude-sonnet-4-6",
+    "webhookPath": "claude-phase",
+    "callbackPath": "/api/workflow-specs/{specId}/callback",
+    "promptTemplate": "10-workflow-gen.md",
+    "stuckAfterMinutes": 25
+  }
+}

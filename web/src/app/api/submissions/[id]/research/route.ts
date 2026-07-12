@@ -3,7 +3,7 @@ import { eq, and, ne, inArray } from 'drizzle-orm';
 import { db } from '@/lib/db/connection';
 import {
   submissions,
-  ideaModels,
+  processes,
   gapReports,
   gaps,
   researchDossiers,
@@ -32,16 +32,16 @@ export async function POST(
 
   if (!submission) return apiError('NOT_FOUND', 'Submission not found', 404);
 
-  // 2. Find all open, researchable gaps for this submission's idea models
-  const ideaModelRows = await db
-    .select({ id: ideaModels.id })
-    .from(ideaModels)
-    .where(eq(ideaModels.submissionId, id));
+  // 2. Find all open, researchable gaps for this submission's processes
+  const processRows = await db
+    .select({ id: processes.id })
+    .from(processes)
+    .where(eq(processes.submissionId, id));
 
-  const ideaModelIds = ideaModelRows.map((im) => im.id);
+  const processIds = processRows.map((p) => p.id);
 
-  if (ideaModelIds.length === 0) {
-    return apiError('NO_IDEA_MODELS', 'No idea models found for this submission', 404);
+  if (processIds.length === 0) {
+    return apiError('NO_PROCESSES', 'No processes found for this submission', 404);
   }
 
   const openGaps = await db
@@ -56,7 +56,7 @@ export async function POST(
     .innerJoin(gapReports, eq(gaps.gapReportId, gapReports.id))
     .where(
       and(
-        inArray(gapReports.ideaModelId, ideaModelIds),
+        inArray(gapReports.processId, processIds),
         eq(gaps.status, 'open'),
         ne(gaps.researchability, 'experiment_only'),
       ),
@@ -123,26 +123,37 @@ export async function GET(
 
   if (!submission) return apiError('NOT_FOUND', 'Submission not found', 404);
 
-  // 2. Query researchDossiers joined with gaps for this submission's idea models
-  const ideaModelRows = await db
-    .select({ id: ideaModels.id })
-    .from(ideaModels)
-    .where(eq(ideaModels.submissionId, id));
+  // 2. Query researchDossiers joined with gaps for this submission's processes
+  const processRows = await db
+    .select({ id: processes.id })
+    .from(processes)
+    .where(eq(processes.submissionId, id));
 
-  const ideaModelIds = ideaModelRows.map((im) => im.id);
+  const processIds = processRows.map((p) => p.id);
 
-  if (ideaModelIds.length === 0) {
+  if (processIds.length === 0) {
     return Response.json({ data: [] });
   }
 
-  // Get all gap IDs for this submission's idea models
+  // Get all gaps for this submission's processes, with the gap context each
+  // dossier addresses (what the research was attempting to accomplish).
   const gapRows = await db
-    .select({ id: gaps.id })
+    .select({
+      id: gaps.id,
+      description: gaps.description,
+      gapType: gaps.gapType,
+      severity: gaps.severity,
+      status: gaps.status,
+      processNumber: processes.processNumber,
+      processName: processes.name,
+    })
     .from(gaps)
     .innerJoin(gapReports, eq(gaps.gapReportId, gapReports.id))
-    .where(inArray(gapReports.ideaModelId, ideaModelIds));
+    .innerJoin(processes, eq(gapReports.processId, processes.id))
+    .where(inArray(gapReports.processId, processIds));
 
   const gapIds = gapRows.map((g) => g.id);
+  const gapContextMap = new Map(gapRows.map((g) => [g.id, g]));
 
   if (gapIds.length === 0) {
     return Response.json({ data: [] });
@@ -187,12 +198,26 @@ export async function GET(
     else conflictsMap.set(conflict.dossierId, [conflict]);
   }
 
-  // 4. Return assembled data
-  const data = dossierRows.map((dossier) => ({
-    ...dossier,
-    sources: sourcesMap.get(dossier.id) ?? [],
-    conflicts: conflictsMap.get(dossier.id) ?? [],
-  }));
+  // 4. Return assembled data (each dossier carries the gap it addresses)
+  const data = dossierRows.map((dossier) => {
+    const gapCtx = gapContextMap.get(dossier.gapId);
+    return {
+      ...dossier,
+      gap: gapCtx
+        ? {
+            gap_id: gapCtx.id,
+            gap_description: gapCtx.description,
+            gap_type: gapCtx.gapType,
+            severity: gapCtx.severity,
+            gap_status: gapCtx.status,
+            process_number: gapCtx.processNumber,
+            process_name: gapCtx.processName,
+          }
+        : null,
+      sources: sourcesMap.get(dossier.id) ?? [],
+      conflicts: conflictsMap.get(dossier.id) ?? [],
+    };
+  });
 
   return Response.json({ data });
 }

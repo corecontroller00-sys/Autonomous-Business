@@ -1,6 +1,6 @@
 import { db } from '@/lib/db/connection';
-import { diagnosisReports } from '@/lib/db/schema';
-import { eq } from 'drizzle-orm';
+import { diagnosisReports, approvalGates } from '@/lib/db/schema';
+import { eq, and, gt } from 'drizzle-orm';
 import { evaluateTransition } from './state-machine';
 import { recordTransition, getIdeaContext, getCurrentState, createApprovalGate } from './transitions';
 import { detectOscillation } from '@/lib/diagnose/regression';
@@ -13,6 +13,24 @@ export async function triggerIterateDecision(
   submissionId: string,
   diagnosisReportId: string,
 ): Promise<{ action: string; gateId?: string }> {
+  // 0. Idempotency: if a pending gate already exists for this submission,
+  // don't stack another one (scheduled re-monitoring can re-enter here).
+  const [pendingGate] = await db
+    .select({ id: approvalGates.id })
+    .from(approvalGates)
+    .where(
+      and(
+        eq(approvalGates.submissionId, submissionId),
+        eq(approvalGates.status, 'pending'),
+        gt(approvalGates.expiresAt, new Date()),
+      ),
+    )
+    .limit(1);
+
+  if (pendingGate) {
+    return { action: 'skipped_pending_gate', gateId: pendingGate.id };
+  }
+
   // 1. Fetch the diagnosis report
   const [report] = await db
     .select()

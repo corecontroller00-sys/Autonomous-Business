@@ -48,8 +48,25 @@ describe('evaluateTransition', () => {
     expect(result.gateType).toBe('playbook_approval');
   });
 
-  it('SYNTHESIZED + playbook_approved -> EXECUTING', () => {
+  it('SYNTHESIZED + playbook_approved -> PLANNING', () => {
     const result = evaluateTransition('SYNTHESIZED', 'playbook_approved', makeContext());
+    expect(result.nextState).toBe('PLANNING');
+    expect(result.action).toBe('trigger_plan_revision');
+    expect(result.approvalRequired).toBe(false);
+  });
+
+  // ---- PLANNING phase transitions ----
+
+  it('PLANNING + revision_ready -> stays PLANNING (requires approval)', () => {
+    const result = evaluateTransition('PLANNING', 'revision_ready', makeContext());
+    expect(result.nextState).toBe('PLANNING');
+    expect(result.action).toBe('await_approval');
+    expect(result.approvalRequired).toBe(true);
+    expect(result.gateType).toBe('revision_approval');
+  });
+
+  it('PLANNING + revision_approved -> EXECUTING', () => {
+    const result = evaluateTransition('PLANNING', 'revision_approved', makeContext());
     expect(result.nextState).toBe('EXECUTING');
     expect(result.action).toBe('trigger_execute');
     expect(result.approvalRequired).toBe(false);
@@ -149,6 +166,7 @@ describe('evaluateTransition', () => {
       'ANALYZED',
       'RESEARCHED',
       'SYNTHESIZED',
+      'PLANNING',
       'EXECUTING',
       'MONITORING',
       'DIAGNOSED',
@@ -185,6 +203,7 @@ describe('evaluateTransition', () => {
       'ANALYZED',
       'RESEARCHED',
       'SYNTHESIZED',
+      'PLANNING',
       'EXECUTING',
       'MONITORING',
       'DIAGNOSED',

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { synthesizeCallbackPayloadSchema } from '../synthesize';
+import { playbookStepSchema, synthesizeCallbackPayloadSchema } from '../synthesize';
 
 const VALID_UUID = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11';
 
@@ -189,5 +189,79 @@ describe('synthesizeCallbackPayloadSchema', () => {
     };
     const result = synthesizeCallbackPayloadSchema.safeParse(payload);
     expect(result.success).toBe(false);
+  });
+});
+
+// ─── M6: step origin (provenance) ────────────────────────────────────────────
+
+describe('playbookStepSchema origin', () => {
+  it('accepts a step without origin (backward compatible)', () => {
+    const result = playbookStepSchema.safeParse(validStep);
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.origin).toBeUndefined();
+  });
+
+  it('accepts a library origin with a uuid library_process_id', () => {
+    const result = playbookStepSchema.safeParse({
+      ...validStep,
+      origin: { type: 'library', library_process_id: VALID_UUID },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.origin?.type).toBe('library');
+      expect(result.data.origin?.library_process_id).toBe(VALID_UUID);
+    }
+  });
+
+  it('accepts a null library_process_id and partial origin objects', () => {
+    expect(
+      playbookStepSchema.safeParse({
+        ...validStep,
+        origin: { type: 'synthesized', library_process_id: null },
+      }).success,
+    ).toBe(true);
+    expect(playbookStepSchema.safeParse({ ...validStep, origin: {} }).success).toBe(true);
+    expect(
+      playbookStepSchema.safeParse({ ...validStep, origin: { type: 'research' } }).success,
+    ).toBe(true);
+  });
+
+  it('degrades an invalid origin instead of rejecting the step (provenance is auxiliary)', () => {
+    // A malformed origin 400'd the whole playbook in production (the model
+    // emitted a non-uuid library id) — losing an entire synthesize run over
+    // metadata. Invalid pieces now degrade to undefined/null.
+    const badType = playbookStepSchema.safeParse({
+      ...validStep,
+      origin: { type: 'youtube' },
+    });
+    expect(badType.success).toBe(true);
+    if (badType.success) expect(badType.data.origin?.type).toBeUndefined();
+
+    const badId = playbookStepSchema.safeParse({
+      ...validStep,
+      origin: { type: 'library', library_process_id: 'not-a-uuid' },
+    });
+    expect(badId.success).toBe(true);
+    if (badId.success) {
+      expect(badId.data.origin?.type).toBe('library');
+      expect(badId.data.origin?.library_process_id).toBeNull();
+    }
+  });
+
+  it('origin survives full callback parsing', () => {
+    const payload = {
+      ...validPayload,
+      playbook: {
+        ...validPlaybook,
+        steps: [
+          { ...validStep, origin: { type: 'library', library_process_id: VALID_UUID } },
+        ],
+      },
+    };
+    const result = synthesizeCallbackPayloadSchema.safeParse(payload);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.playbook!.steps[0].origin?.library_process_id).toBe(VALID_UUID);
+    }
   });
 });

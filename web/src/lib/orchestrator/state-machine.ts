@@ -5,6 +5,7 @@ export type PipelineState =
   | 'ANALYZED'
   | 'RESEARCHED'
   | 'SYNTHESIZED'
+  | 'PLANNING'
   | 'EXECUTING'
   | 'MONITORING'
   | 'DIAGNOSED'
@@ -20,6 +21,9 @@ export type TransitionTrigger =
   | 'synthesize_complete'
   | 'playbook_ready'
   | 'playbook_approved'
+  | 'revision_ready'
+  | 'revision_approved'
+  | 'revision_auto_approved'
   | 'execution_complete'
   | 'monitoring_complete'
   | 'diagnosis_complete'
@@ -149,6 +153,24 @@ export function evaluateTransition(
         };
       }
       if (trigger === 'playbook_approved') {
+        return {
+          nextState: 'PLANNING',
+          action: 'trigger_plan_revision',
+          approvalRequired: false,
+        };
+      }
+      break;
+
+    case 'PLANNING':
+      if (trigger === 'revision_ready') {
+        return {
+          nextState: 'PLANNING',
+          action: 'await_approval',
+          approvalRequired: true,
+          gateType: 'revision_approval',
+        };
+      }
+      if (trigger === 'revision_approved') {
         return {
           nextState: 'EXECUTING',
           action: 'trigger_execute',

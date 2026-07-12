@@ -1,34 +1,29 @@
+import { buildDiagnosePrompt } from '@/lib/prompts/build/diagnose';
+import { triggerClaudePhase } from './webhook-client';
+
+/** Trigger DIAGNOSE via the generic Claude Phase Runner. */
 export async function triggerDiagnoseWorkflow(params: {
   submissionId: string;
   performanceReportId: string;
   executionLogId: string;
 }): Promise<boolean> {
-  const webhookUrl = `${process.env.N8N_WEBHOOK_BASE_URL}/webhook/diagnose`;
   try {
-    const res = await fetch(webhookUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Webhook-Secret': process.env.N8N_WEBHOOK_SECRET!,
-      },
-      body: JSON.stringify({
-        submission_id: params.submissionId,
-        performance_report_id: params.performanceReportId,
-        execution_log_id: params.executionLogId,
-      }),
-    });
-    if (!res.ok) {
-      console.error(
-        `n8n diagnose webhook returned ${res.status} for submission ${params.submissionId}`,
-      );
-      return false;
-    }
-    return true;
-  } catch (err) {
-    console.error(
-      `n8n diagnose webhook call failed for submission ${params.submissionId}:`,
-      err,
+    const prompt = await buildDiagnosePrompt(
+      params.executionLogId,
+      params.performanceReportId,
     );
+    return await triggerClaudePhase({
+      phase: 'diagnose',
+      ids: { executionLogId: params.executionLogId },
+      prompt,
+      passthrough: {
+        execution_log_id: params.executionLogId,
+        performance_report_id: params.performanceReportId,
+        submission_id: params.submissionId,
+      },
+    });
+  } catch (err) {
+    console.error(`DIAGNOSE trigger failed for execution ${params.executionLogId}:`, err);
     return false;
   }
 }

@@ -1,12 +1,12 @@
 import { NextRequest } from 'next/server';
-import { eq, and, inArray, desc, sql } from 'drizzle-orm';
+import { eq, and, inArray, desc, asc, sql } from 'drizzle-orm';
 import { db } from '@/lib/db/connection';
-import { submissions, ideaModels, sourceDocuments } from '@/lib/db/schema';
+import { submissions, processes, sourceDocuments } from '@/lib/db/schema';
 import { submissionInputSchema } from '@/lib/schemas/submission';
 import { apiError } from '@/lib/api/errors';
 import { isSupportedUrl, checkYouTubeReachability } from '@/lib/api/url-validation';
 import { checkRateLimit } from '@/lib/api/rate-limit';
-import { triggerIngestWorkflow } from '@/lib/n8n/trigger';
+import { checkProcessingLimit, claimAndTrigger } from '@/lib/api/processing-limit';
 
 export async function POST(req: NextRequest) {
   // 1. Parse and validate body
@@ -96,45 +96,71 @@ export async function POST(req: NextRequest) {
     })
     .returning();
 
-  // 7. Trigger n8n workflow (non-fatal on failure)
-  await triggerIngestWorkflow({
-    id: submission.id,
-    url: submission.url,
-    source: submission.source,
-    annotations: submission.annotations ?? undefined,
-  });
+  // 7. Check processing concurrency limit, then trigger n8n if a slot is available
+  let responseStatus = submission.status;
+  const limitCheck = await checkProcessingLimit('ingest');
+  if (limitCheck.allowed) {
+    const triggered = await claimAndTrigger(submission);
+    if (triggered) responseStatus = 'processing';
+  }
 
-  return Response.json({ id: submission.id, status: submission.status }, { status: 201 });
+  return Response.json({ id: submission.id, status: responseStatus }, { status: 201 });
 }
 
 export async function GET(req: NextRequest) {
   const { searchParams } = req.nextUrl;
   const status = searchParams.get('status');
+  const sortBy = searchParams.get('sort');
+  const sortDir = searchParams.get('dir') === 'asc' ? 'asc' : 'desc';
   const limit = Math.min(parseInt(searchParams.get('limit') ?? '50', 10), 200);
   const offset = parseInt(searchParams.get('offset') ?? '0', 10);
 
-  const where = status
-    ? eq(submissions.status, status as (typeof submissions.status.enumValues)[number])
-    : undefined;
+  // Hide superseded failures: a failed/unprocessable/rejected attempt is
+  // noise once ANY other attempt of the same URL got past ingestion. The row
+  // stays in the DB (audit history) — it just doesn't clutter the list.
+  const notSuperseded = sql`NOT (
+    ${submissions.status} IN ('failed', 'unprocessable', 'rejected')
+    AND EXISTS (
+      SELECT 1 FROM submissions s2
+      WHERE s2.url = ${submissions.url}
+        AND s2.id != ${submissions.id}
+        AND s2.status NOT IN ('failed', 'unprocessable', 'rejected')
+    )
+  )`;
 
-  const ideaCountSq = db
+  const where = status
+    ? and(
+        eq(submissions.status, status as (typeof submissions.status.enumValues)[number]),
+        notSuperseded,
+      )
+    : notSuperseded;
+
+  // Process counts and avg depth per submission
+  const processCountSq = db
     .select({
-      submissionId: ideaModels.submissionId,
+      submissionId: processes.submissionId,
       count: sql<number>`count(*)::int`.as('count'),
-      furthestStage: sql<string>`max(pipeline_stage)`.as('furthest_stage'),
-      gapTotal: sql<number>`sum(case when analyze_status = 'completed' then 1 else 0 end)::int`.as('gap_total'),
+      avgDepth: sql<number>`avg(depth_score::numeric)::numeric(3,2)`.as('avg_depth'),
     })
-    .from(ideaModels)
-    .groupBy(ideaModels.submissionId)
-    .as('idea_counts');
+    .from(processes)
+    .groupBy(processes.submissionId)
+    .as('process_counts');
 
   const titleSq = db
     .selectDistinctOn([sourceDocuments.submissionId], {
       submissionId: sourceDocuments.submissionId,
       title: sourceDocuments.title,
+      channelName: sourceDocuments.channelName,
     })
     .from(sourceDocuments)
     .as('titles');
+
+  const avgDepthCol = sql<number | null>`${processCountSq.avgDepth}`;
+
+  // Determine sort order (NULLS LAST so unprocessed submissions go to bottom)
+  const orderByCol = sortBy === 'depth'
+    ? sql`${avgDepthCol} ${sortDir === 'asc' ? sql`ASC` : sql`DESC`} NULLS LAST`
+    : desc(submissions.submittedAt);
 
   const rows = await db
     .select({
@@ -144,16 +170,24 @@ export async function GET(req: NextRequest) {
       status: submissions.status,
       submittedAt: submissions.submittedAt,
       retryCount: submissions.retryCount,
-      idea_count: sql<number>`coalesce(${ideaCountSq.count}, 0)`,
-      furthest_stage: ideaCountSq.furthestStage,
-      analyzed_count: sql<number>`coalesce(${ideaCountSq.gapTotal}, 0)`,
+      process_count: sql<number>`coalesce(${processCountSq.count}, 0)`,
+      avg_depth_score: avgDepthCol,
       title: titleSq.title,
+      channelName: titleSq.channelName,
+      // Orchestrator's last recorded pipeline state. The transient submission
+      // status flips to 'processing' whenever ANY phase re-runs; this field
+      // remembers how far the submission actually got (dashboard stepper).
+      pipeline_state: sql<string | null>`(
+        SELECT ii.state FROM idea_iterations ii
+        WHERE ii.submission_id = ${submissions.id}
+        ORDER BY ii.entered_at DESC LIMIT 1
+      )`,
     })
     .from(submissions)
-    .leftJoin(ideaCountSq, eq(submissions.id, ideaCountSq.submissionId))
+    .leftJoin(processCountSq, eq(submissions.id, processCountSq.submissionId))
     .leftJoin(titleSq, eq(submissions.id, titleSq.submissionId))
     .where(where)
-    .orderBy(desc(submissions.submittedAt))
+    .orderBy(orderByCol)
     .limit(limit)
     .offset(offset);
 

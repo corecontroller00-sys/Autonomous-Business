@@ -16,12 +16,15 @@ import {
 } from '@/lib/db/schema';
 import { callbackPayloadSchema } from '@/lib/schemas/extraction';
 import { apiError } from '@/lib/api/errors';
+import { requireCallbackSecret } from '@/lib/api/callback-auth';
 import { logAudit } from '@/lib/audit/log';
 import { logApiCall } from '@/lib/audit/api-cost';
 import { drainIngestQueue } from '@/lib/api/processing-limit';
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  const authFailure = requireCallbackSecret(req);
+  if (authFailure) return authFailure;
 
   // 1. Validate callback payload
   let body: unknown;
@@ -322,8 +325,23 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     serviceName: 'claude_cli',
     operation: 'extraction',
     requestDurationMs: payload.metadata?.extraction_duration_ms,
+    estimatedCostUsd: payload.metadata?.total_cost_usd,
     success: true,
   });
+
+  // 10.5 Citation verification (phase 1.5) — deterministic re-check of every
+  // step's citation quote against the stored transcript. Fire-and-forget:
+  // verification failures downgrade confidence but never block the pipeline.
+  if (finalStatus === 'ingested') {
+    import('@/lib/verification/citation-verify')
+      .then(({ verifySubmissionCitations }) => verifySubmissionCitations(id))
+      .then((summary) =>
+        console.log(
+          `Citation verification for ${id}: ${summary.verified}/${summary.stepsChecked} verified`,
+        ),
+      )
+      .catch((err) => console.error(`Citation verification failed for ${id}:`, err));
+  }
 
   // 11. Auto-trigger ANALYZE for each extracted process
   if (finalStatus === 'ingested') {

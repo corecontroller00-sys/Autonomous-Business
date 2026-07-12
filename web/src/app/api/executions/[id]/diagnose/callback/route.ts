@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNotNull, sql } from 'drizzle-orm';
 import { db } from '@/lib/db/connection';
 import {
   executionLogs,
@@ -9,13 +9,123 @@ import {
   hypotheses,
   changeRequests,
   gapAddendums,
+  gapLibraryMatches,
+  playbookSteps,
+  libraryProcesses,
 } from '@/lib/db/schema';
 import { diagnoseCallbackPayloadSchema } from '@/lib/schemas/diagnose';
 import { apiError } from '@/lib/api/errors';
+import { requireCallbackSecret } from '@/lib/api/callback-auth';
 import { logAudit } from '@/lib/audit/log';
 import { logApiCall } from '@/lib/audit/api-cost';
 import { recordTransition, getIdeaContext } from '@/lib/orchestrator/transitions';
 import { triggerIterateDecision } from '@/lib/orchestrator/iterate';
+
+// ---------------------------------------------------------------------------
+// M6: library execution-evidence upgrade.
+//
+// When a diagnosis lands for a playbook that used library processes (via
+// applied gap matches or step provenance), record the outcome on those
+// library entries. A 'working' diagnosis counts as a success and can promote
+// candidate → validated → proven; 'not_working' appends evidence only (no
+// downgrade). Fire-and-forget — never fails the callback.
+// ---------------------------------------------------------------------------
+async function upgradeLibraryEvidence(
+  playbookId: string,
+  diagnosisId: string,
+  classification: 'working' | 'not_working',
+): Promise<void> {
+  const [fromMatches, fromSteps] = await Promise.all([
+    db
+      .select({ libraryProcessId: gapLibraryMatches.libraryProcessId })
+      .from(gapLibraryMatches)
+      .where(
+        and(
+          eq(gapLibraryMatches.appliedPlaybookId, playbookId),
+          eq(gapLibraryMatches.status, 'applied'),
+        ),
+      ),
+    db
+      .select({ libraryProcessId: playbookSteps.libraryProcessId })
+      .from(playbookSteps)
+      .where(
+        and(
+          eq(playbookSteps.playbookId, playbookId),
+          isNotNull(playbookSteps.libraryProcessId),
+        ),
+      ),
+  ]);
+
+  const libraryProcessIds = [
+    ...new Set(
+      [...fromMatches, ...fromSteps]
+        .map((r) => r.libraryProcessId)
+        .filter((id): id is string => id != null),
+    ),
+  ];
+  if (libraryProcessIds.length === 0) return;
+
+  const evidence = {
+    diagnosisId,
+    playbookId,
+    classification,
+    at: new Date().toISOString(),
+  };
+  const evidenceJson = JSON.stringify([evidence]);
+
+  for (const lpId of libraryProcessIds) {
+    const [row] = await db
+      .select({
+        id: libraryProcesses.id,
+        status: libraryProcesses.status,
+        timesSucceeded: libraryProcesses.timesSucceeded,
+      })
+      .from(libraryProcesses)
+      .where(eq(libraryProcesses.id, lpId))
+      .limit(1);
+    if (!row) continue;
+
+    if (classification === 'working') {
+      const newSucceeded = row.timesSucceeded + 1;
+      let newStatus = row.status;
+      if (row.status === 'candidate') {
+        newStatus = 'validated';
+      } else if (row.status === 'validated' && newSucceeded >= 2) {
+        newStatus = 'proven';
+      }
+
+      await db
+        .update(libraryProcesses)
+        .set({
+          executionEvidence: sql`${libraryProcesses.executionEvidence} || ${evidenceJson}::jsonb`,
+          timesSucceeded: newSucceeded,
+          status: newStatus,
+          updatedAt: sql`now()`,
+        })
+        .where(eq(libraryProcesses.id, lpId));
+
+      await logAudit({
+        eventType: 'library_evidence_upgrade',
+        entityType: 'library_process',
+        entityId: lpId,
+        stage: 'diagnose',
+        actor: 'system',
+        oldValue: { status: row.status, timesSucceeded: row.timesSucceeded },
+        newValue: { status: newStatus, timesSucceeded: newSucceeded },
+        metadata: { diagnosisId, playbookId, classification },
+      });
+    } else {
+      // not_working: append evidence only — no counter change, no downgrade.
+      await db
+        .update(libraryProcesses)
+        .set({
+          executionEvidence: sql`${libraryProcesses.executionEvidence} || ${evidenceJson}::jsonb`,
+          updatedAt: sql`now()`,
+        })
+        .where(eq(libraryProcesses.id, lpId));
+    }
+  }
+}
 
 // ---------------------------------------------------------------------------
 // POST /api/executions/[id]/diagnose/callback — receive diagnosis results from n8n
@@ -25,6 +135,8 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
+  const authFailure = requireCallbackSecret(req);
+  if (authFailure) return authFailure;
 
   // 1. Parse and validate payload
   let body: unknown;
@@ -95,6 +207,21 @@ export async function POST(
     return Response.json({ ok: true, status: 'failed' });
   }
 
+  // 4.5 Idempotency: one diagnosis per performance report (unique index).
+  // A re-delivered callback finds the existing diagnosis and returns it.
+  const [existingDiagnosis] = await db
+    .select({ id: diagnosisReports.id })
+    .from(diagnosisReports)
+    .where(eq(diagnosisReports.performanceReportId, payload.performance_report_id))
+    .limit(1);
+  if (existingDiagnosis) {
+    return Response.json({
+      ok: true,
+      diagnosisReportId: existingDiagnosis.id,
+      duplicate: true,
+    });
+  }
+
   // 5. Get iteration number from context
   const ctx = await getIdeaContext(submissionId);
   const iterationNumber = ctx.iterationNumber || 1;
@@ -151,6 +278,20 @@ export async function POST(
     }
   });
 
+  // 6b. M6: library execution-evidence upgrade (fire-and-forget)
+  if (
+    diagnosisReportId &&
+    (payload.classification === 'working' || payload.classification === 'not_working')
+  ) {
+    upgradeLibraryEvidence(
+      execLog.playbookId,
+      diagnosisReportId,
+      payload.classification,
+    ).catch((err: unknown) =>
+      console.error('Library evidence upgrade failed:', err),
+    );
+  }
+
   // 7. Update submission status to 'diagnosed'
   if (submissionId) {
     await db
@@ -170,6 +311,7 @@ export async function POST(
       inputTokens: payload.metadata.input_tokens,
       outputTokens: payload.metadata.output_tokens,
       requestDurationMs: payload.metadata.duration_ms,
+      estimatedCostUsd: payload.metadata.total_cost_usd,
       success: true,
     });
   }

@@ -1,56 +1,29 @@
-export async function triggerAnalyzeWorkflow(params: {
-  ideaModelId: string;
-  frameworkVariant: string;
-}): Promise<void> {
-  const webhookUrl = `${process.env.N8N_WEBHOOK_BASE_URL}/webhook/analyze`;
-  try {
-    const res = await fetch(webhookUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Webhook-Secret': process.env.N8N_WEBHOOK_SECRET!,
-      },
-      body: JSON.stringify({
-        idea_model_id: params.ideaModelId,
-        framework_variant: params.frameworkVariant,
-      }),
-    });
-    if (!res.ok) {
-      console.error(`n8n analyze webhook returned ${res.status} for idea_model ${params.ideaModelId}`);
-    }
-  } catch (err) {
-    // Non-fatal: idea_model stays 'queued'. Stuck job recovery will pick it up,
-    // or the user can manually trigger via POST /api/idea-models/{id}/analyze.
-    console.error(`n8n analyze webhook call failed for idea_model ${params.ideaModelId}:`, err);
-  }
-}
+import { buildAnalyzePrompt } from '@/lib/prompts/build/analyze';
+import { triggerClaudePhase } from './webhook-client';
 
+/**
+ * Trigger ANALYZE for one process via the generic Claude Phase Runner.
+ * The app builds the full prompt (transcript excerpts included); n8n only
+ * writes it to the shared volume, runs claude-phase.sh, and calls back.
+ */
 export async function triggerProcessAnalyzeWorkflow(params: {
   processId: string;
   submissionId: string;
   category: string;
 }): Promise<boolean> {
-  const webhookUrl = `${process.env.N8N_WEBHOOK_BASE_URL}/webhook/analyze`;
   try {
-    const res = await fetch(webhookUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Webhook-Secret': process.env.N8N_WEBHOOK_SECRET!,
-      },
-      body: JSON.stringify({
+    const prompt = await buildAnalyzePrompt(params.processId);
+    return await triggerClaudePhase({
+      phase: 'analyze',
+      ids: { processId: params.processId },
+      prompt,
+      passthrough: {
         process_id: params.processId,
         submission_id: params.submissionId,
-        framework_variant: params.category,
-      }),
+      },
     });
-    if (!res.ok) {
-      console.error(`n8n analyze webhook returned ${res.status} for process ${params.processId}`);
-      return false;
-    }
-    return true;
   } catch (err) {
-    console.error(`n8n analyze webhook call failed for process ${params.processId}:`, err);
+    console.error(`ANALYZE trigger failed for process ${params.processId}:`, err);
     return false;
   }
 }

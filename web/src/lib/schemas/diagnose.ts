@@ -29,8 +29,15 @@ export const gapAddendumSchema = z.object({
     z.object({
       stage: z.string().min(1),
       description: z.string().min(1),
-      severity: z.number().min(1).max(10),
-      researchability: z.enum(['high', 'medium', 'low']),
+      // Must match the gaps table check constraint (1-5) and the ANALYZE
+      // rubric. Clamped rather than rejected — an out-of-range severity from
+      // the model must not discard the whole diagnosis.
+      severity: z
+        .number()
+        .transform((n) => Math.min(5, Math.max(1, Math.round(n)))),
+      researchability: z
+        .enum(['high', 'medium', 'low', 'experiment_only'])
+        .catch('medium'),
     }),
   ),
 });
@@ -51,6 +58,7 @@ export const diagnoseCallbackPayloadSchema = z.object({
   metadata: z
     .object({
       duration_ms: z.number().optional(),
+      total_cost_usd: z.number().optional(),
       model_version: z.string().optional(),
       input_tokens: z.number().optional(),
       output_tokens: z.number().optional(),

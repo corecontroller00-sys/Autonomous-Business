@@ -9,7 +9,9 @@ import {
 } from '@/lib/db/schema';
 import { executeCallbackPayloadSchema } from '@/lib/schemas/execute';
 import { apiError } from '@/lib/api/errors';
+import { requireCallbackSecret } from '@/lib/api/callback-auth';
 import { logAudit } from '@/lib/audit/log';
+import { logApiCall } from '@/lib/audit/api-cost';
 import { recordTransition, getIdeaContext } from '@/lib/orchestrator/transitions';
 
 // ---------------------------------------------------------------------------
@@ -21,6 +23,8 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
+  const authFailure = requireCallbackSecret(req);
+  if (authFailure) return authFailure;
 
   // 1. Parse and validate payload
   let body: unknown;
@@ -179,6 +183,22 @@ export async function POST(
     } catch {
       console.warn('Failed to auto-trigger monitor workflow; can be triggered manually');
     }
+  }
+
+  // 6.5 Log API call cost (was missing entirely — EXECUTE cost was never captured)
+  if (payload.metadata && submissionId) {
+    await logApiCall({
+      submissionId,
+      stage: 'execute',
+      serviceName: 'claude_cli',
+      operation: 'execute',
+      modelVersion: payload.metadata.model_version,
+      inputTokens: payload.metadata.input_tokens,
+      outputTokens: payload.metadata.output_tokens,
+      requestDurationMs: payload.metadata.duration_ms,
+      estimatedCostUsd: payload.metadata.total_cost_usd,
+      success: true,
+    });
   }
 
   // 7. Log audit

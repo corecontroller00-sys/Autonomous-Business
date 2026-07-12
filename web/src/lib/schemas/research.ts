@@ -29,10 +29,29 @@ export const sourceConflictSchema = z.object({
   resolution: z.enum(['a_b_test', 'context_dependent', 'unresolved']),
 });
 
+/**
+ * Lenient collection: keep items that validate, silently drop the rest.
+ *
+ * Research output is a 50-turn LLM run; a single malformed auxiliary item
+ * (e.g. a conflict emitted as a plain string) used to 400 the whole callback
+ * and lose EVERY dossier. Sources/conflicts are supporting data — shedding a
+ * malformed one beats losing the run.
+ */
+const lenientArray = <T extends z.ZodTypeAny>(item: T) =>
+  z
+    .array(z.unknown())
+    .default([])
+    .transform((items) =>
+      items
+        .map((i) => item.safeParse(i))
+        .filter((r): r is z.ZodSafeParseSuccess<z.output<T>> => r.success)
+        .map((r) => r.data),
+    );
+
 export const researchDossierSchema = z.object({
   gap_id: z.string().uuid(),
-  sources: z.array(researchSourceSchema),
-  conflicts: z.array(sourceConflictSchema).default([]),
+  sources: lenientArray(researchSourceSchema),
+  conflicts: lenientArray(sourceConflictSchema),
   synthesis_notes: z.string().max(2000).optional(),
   overall_coverage: z.enum(['full', 'partial', 'minimal', 'none']),
   time_spent_seconds: z.number().int().min(0).optional(),
@@ -40,9 +59,13 @@ export const researchDossierSchema = z.object({
 
 export const researchCallbackPayloadSchema = z.object({
   submission_id: z.string().uuid(),
-  dossiers: z.array(researchDossierSchema),
+  // Dossiers themselves are also lenient: one mangled dossier must not
+  // discard its 14 valid siblings. (Bad gap_ids are additionally validated
+  // against the DB in the callback route.)
+  dossiers: lenientArray(researchDossierSchema),
   metadata: z.object({
     extraction_duration_ms: z.number().optional(),
+    total_cost_usd: z.number().optional(),
     model_version: z.string().optional(),
     input_tokens: z.number().optional(),
     output_tokens: z.number().optional(),

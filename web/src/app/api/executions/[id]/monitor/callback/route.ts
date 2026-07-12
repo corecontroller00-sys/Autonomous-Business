@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { eq } from 'drizzle-orm';
+import { eq, and, ne } from 'drizzle-orm';
 import { db } from '@/lib/db/connection';
 import {
   executionLogs,
@@ -9,9 +9,16 @@ import {
   performanceMetrics,
   qualitativeSignals,
   slowBurnIndicators,
+  monitoringSchedules,
 } from '@/lib/db/schema';
+import {
+  compareReports,
+  decideMonitorFollowup,
+  type ReportTrend,
+} from '@/lib/diagnose/regression';
 import { monitorCallbackPayloadSchema } from '@/lib/schemas/monitor';
 import { apiError } from '@/lib/api/errors';
+import { requireCallbackSecret } from '@/lib/api/callback-auth';
 import { logAudit } from '@/lib/audit/log';
 import { logApiCall } from '@/lib/audit/api-cost';
 import { recordTransition, getIdeaContext } from '@/lib/orchestrator/transitions';
@@ -25,6 +32,8 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
+  const authFailure = requireCallbackSecret(req);
+  if (authFailure) return authFailure;
 
   // 1. Parse and validate payload
   let body: unknown;
@@ -95,6 +104,20 @@ export async function POST(
     return Response.json({ ok: true, status: 'failed' });
   }
 
+  // 4.5 Idempotency: a re-delivered callback carries the same run_id — the
+  // report for that run already exists, so don't insert a duplicate.
+  const runId = payload.run_id ?? null;
+  if (runId) {
+    const [existing] = await db
+      .select({ id: performanceReports.id })
+      .from(performanceReports)
+      .where(eq(performanceReports.runId, runId))
+      .limit(1);
+    if (existing) {
+      return Response.json({ ok: true, reportId: existing.id, duplicate: true });
+    }
+  }
+
   // 5. In transaction: insert performance report, metrics, signals, indicators
   let reportId: string | undefined;
 
@@ -107,6 +130,7 @@ export async function POST(
         observationWindow: payload.observation_window,
         dataCompleteness: payload.data_completeness,
         classification: payload.classification,
+        runId,
       })
       .returning({ id: performanceReports.id });
 
@@ -148,6 +172,114 @@ export async function POST(
     }
   });
 
+  // 5.5 Monitoring cadence (M7): decide whether this report should trigger
+  // DIAGNOSE now or is just a scheduled observation we record and keep watching.
+  const [schedule] = await db
+    .select()
+    .from(monitoringSchedules)
+    .where(eq(monitoringSchedules.executionLogId, id))
+    .limit(1);
+
+  // Is this the first report for the execution log? (excluding the one we just inserted)
+  const [priorReport] = await db
+    .select({ id: performanceReports.id })
+    .from(performanceReports)
+    .where(
+      and(
+        eq(performanceReports.executionLogId, id),
+        ne(performanceReports.id, reportId!),
+      ),
+    )
+    .limit(1);
+  const isFirstReport = !priorReport;
+
+  // Trend vs the previous scheduled observation (lastReportId before overwrite)
+  let trend: ReportTrend = 'insufficient_data';
+  if (schedule?.lastReportId) {
+    const priorMetrics = await db
+      .select({
+        metricName: performanceMetrics.metricName,
+        value: performanceMetrics.value,
+      })
+      .from(performanceMetrics)
+      .where(eq(performanceMetrics.reportId, schedule.lastReportId));
+
+    trend = compareReports(
+      payload.quantitative_metrics.map((m) => ({
+        metricName: m.metric_name,
+        value: Number(m.value),
+      })),
+      priorMetrics.map((m) => ({ metricName: m.metricName, value: Number(m.value) })),
+    );
+  }
+
+  const followup = decideMonitorFollowup({
+    schedule: schedule ?? null,
+    isFirstReport,
+    classification: payload.classification ?? null,
+    trend,
+    observationCount: schedule?.observationCount ?? 0,
+  });
+
+  // Point the schedule at the newest report either way
+  if (schedule && reportId) {
+    await db
+      .update(monitoringSchedules)
+      .set({ lastReportId: reportId })
+      .where(eq(monitoringSchedules.id, schedule.id));
+  }
+
+  if (followup === 'observe') {
+    // Scheduled observation: stay in MONITORING, no diagnose trigger.
+    if (submissionId) {
+      await db
+        .update(submissions)
+        .set({ status: 'monitoring' })
+        .where(eq(submissions.id, submissionId));
+
+      const ctx = await getIdeaContext(submissionId);
+      await recordTransition(
+        submissionId,
+        ctx.iterationNumber,
+        'MONITORING',
+        'extend_observation',
+        { executionLogId: id, reportId, trend },
+      );
+    }
+
+    if (payload.metadata && submissionId) {
+      await logApiCall({
+        submissionId,
+        stage: 'monitor',
+        serviceName: 'claude_cli',
+        operation: 'monitor',
+        modelVersion: payload.metadata.model_version,
+        inputTokens: payload.metadata.input_tokens,
+        outputTokens: payload.metadata.output_tokens,
+        requestDurationMs: payload.metadata.duration_ms,
+        estimatedCostUsd: payload.metadata.total_cost_usd,
+        success: true,
+      });
+    }
+
+    await logAudit({
+      eventType: 'observation_recorded',
+      entityType: 'execution_log',
+      entityId: id,
+      stage: 'monitor',
+      actor: 'n8n',
+      newValue: {
+        reportId,
+        classification: payload.classification,
+        trend,
+        observationCount: schedule?.observationCount ?? 0,
+      },
+      metadata: payload.metadata,
+    });
+
+    return Response.json({ ok: true, reportId, followup: 'observe', trend });
+  }
+
   // 6. Update submission status to 'diagnosed' (ready for diagnosis)
   if (submissionId) {
     await db
@@ -167,6 +299,7 @@ export async function POST(
       inputTokens: payload.metadata.input_tokens,
       outputTokens: payload.metadata.output_tokens,
       requestDurationMs: payload.metadata.duration_ms,
+      estimatedCostUsd: payload.metadata.total_cost_usd,
       success: true,
     });
   }

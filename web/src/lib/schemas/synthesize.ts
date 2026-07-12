@@ -15,6 +15,21 @@ export const playbookStepSchema = z.object({
   fallback: z.string().optional(),
   dependencies: z.array(z.number().int()).default([]), // step_numbers this depends on
   data_handling: z.enum(['none', 'public_only', 'pii_involved']).default('none'),
+  // M6 provenance: where this step came from. FULLY tolerant — provenance is
+  // auxiliary metadata, and a malformed origin (non-UUID library id, unknown
+  // type, non-object) must never invalidate the whole playbook. Invalid
+  // pieces degrade to undefined/null via .catch; the callback additionally
+  // validates library ids against the accepted-match set.
+  origin: z
+    .object({
+      type: z
+        .enum(['source_video', 'library', 'research', 'synthesized'])
+        .optional()
+        .catch(undefined),
+      library_process_id: z.string().uuid().nullable().optional().catch(null),
+    })
+    .optional()
+    .catch(undefined),
 });
 
 export const mvtSchema = z.object({
@@ -63,6 +78,7 @@ export const synthesizeCallbackPayloadSchema = z.object({
   experiment: experimentSchema.optional(), // A/B test with multiple variants
   metadata: z.object({
     extraction_duration_ms: z.number().optional(),
+    total_cost_usd: z.number().optional(),
     model_version: z.string().optional(),
     input_tokens: z.number().optional(),
     output_tokens: z.number().optional(),

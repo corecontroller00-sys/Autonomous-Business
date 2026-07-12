@@ -1,3 +1,12 @@
+import { buildResearchPrompt } from '@/lib/prompts/build/research';
+import { triggerClaudePhase } from './webhook-client';
+
+/**
+ * Trigger RESEARCH via the generic Claude Phase Runner. The prompt builder
+ * selects the open gaps itself (top-severity, capped, library-resolved gaps
+ * excluded by status); the `gaps` param is kept for call-site compatibility
+ * and audit context but no longer shapes the prompt.
+ */
 export async function triggerResearchWorkflow(params: {
   submissionId: string;
   gaps: Array<{
@@ -8,27 +17,16 @@ export async function triggerResearchWorkflow(params: {
     researchability: string;
   }>;
 }): Promise<boolean> {
-  const webhookUrl = `${process.env.N8N_WEBHOOK_BASE_URL}/webhook/research`;
   try {
-    const res = await fetch(webhookUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Webhook-Secret': process.env.N8N_WEBHOOK_SECRET!,
-      },
-      body: JSON.stringify({
-        submission_id: params.submissionId,
-        gaps: params.gaps,
-      }),
+    const prompt = await buildResearchPrompt(params.submissionId);
+    return await triggerClaudePhase({
+      phase: 'research',
+      ids: { submissionId: params.submissionId },
+      prompt,
+      passthrough: { submission_id: params.submissionId },
     });
-    if (!res.ok) {
-      console.error(`n8n webhook returned ${res.status} for submission ${params.submissionId}`);
-      return false;
-    }
-    return true;
   } catch (err) {
-    // Non-fatal: research phase can be retried manually.
-    console.error(`n8n research webhook call failed for submission ${params.submissionId}:`, err);
+    console.error(`RESEARCH trigger failed for submission ${params.submissionId}:`, err);
     return false;
   }
 }

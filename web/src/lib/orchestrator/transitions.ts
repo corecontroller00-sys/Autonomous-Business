@@ -174,7 +174,7 @@ export async function getCurrentState(
  */
 export async function createApprovalGate(
   submissionId: string,
-  gateType: 'playbook_approval' | 'budget_authorization' | 'iteration_continuation' | 'abandon_confirmation' | 'threshold_extension',
+  gateType: 'playbook_approval' | 'budget_authorization' | 'iteration_continuation' | 'abandon_confirmation' | 'threshold_extension' | 'revision_approval',
   payload: Record<string, unknown>,
 ): Promise<string> {
   const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000); // 72 hours
@@ -210,12 +210,13 @@ export async function createApprovalGate(
  */
 function pipelineStateToStage(
   state: PipelineState,
-): 'ingest' | 'analyze' | 'research' | 'synthesize' | 'execute' | 'monitor' | 'diagnose' | 'iterate' | undefined {
-  const map: Record<string, 'ingest' | 'analyze' | 'research' | 'synthesize' | 'execute' | 'monitor' | 'diagnose' | 'iterate'> = {
+): 'ingest' | 'analyze' | 'research' | 'synthesize' | 'plan_revision' | 'execute' | 'monitor' | 'diagnose' | 'iterate' | undefined {
+  const map: Record<string, 'ingest' | 'analyze' | 'research' | 'synthesize' | 'plan_revision' | 'execute' | 'monitor' | 'diagnose' | 'iterate'> = {
     INGESTED: 'ingest',
     ANALYZED: 'analyze',
     RESEARCHED: 'research',
     SYNTHESIZED: 'synthesize',
+    PLANNING: 'plan_revision',
     EXECUTING: 'execute',
     MONITORING: 'monitor',
     DIAGNOSED: 'diagnose',

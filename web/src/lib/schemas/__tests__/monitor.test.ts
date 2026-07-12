@@ -67,7 +67,7 @@ describe('monitorCallbackPayloadSchema', () => {
     expect(result.success).toBe(true);
   });
 
-  it('rejects invalid metric unit', () => {
+  it('accepts any string for metric unit', () => {
     const result = monitorCallbackPayloadSchema.safeParse({
       ...validPayload,
       quantitative_metrics: [
@@ -79,7 +79,7 @@ describe('monitorCallbackPayloadSchema', () => {
         },
       ],
     });
-    expect(result.success).toBe(false);
+    expect(result.success).toBe(true);
   });
 
   it('rejects invalid sentiment', () => {

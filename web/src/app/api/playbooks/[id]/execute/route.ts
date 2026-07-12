@@ -65,6 +65,27 @@ export async function POST(
     })
     .returning();
 
+  // 5.5 Arm interval monitoring (M7). The gate-approval path does this in
+  // gate-response.ts; this direct-execute shortcut must arm it too or the
+  // execution never gets re-observed.
+  try {
+    const { monitoringSchedules } = await import('@/lib/db/schema');
+    const { getSetting } = await import('@/lib/scheduler/settings');
+    const intervalHours = Number(await getSetting<number>('monitor_interval_hours_default', 24));
+    await db
+      .insert(monitoringSchedules)
+      .values({
+        submissionId: playbook.submissionId,
+        executionLogId: execLog.id,
+        intervalHours,
+        nextRunAt: new Date(Date.now() + intervalHours * 3600_000),
+        diagnosePolicy: 'on_decline_or_final',
+      })
+      .onConflictDoNothing({ target: monitoringSchedules.executionLogId });
+  } catch (err) {
+    console.error('Failed to arm monitoring schedule for direct execute:', err);
+  }
+
   // 6. Update submission status to 'executing'
   await db
     .update(submissions)

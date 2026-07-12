@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   gapExtractionSchema,
   gapAnalysisResponseSchema,
-  analyzeCallbackPayloadSchema,
+  processAnalyzeCallbackPayloadSchema,
 } from '../gap-analysis';
 
 describe('gapExtractionSchema', () => {
@@ -123,10 +123,11 @@ describe('gapAnalysisResponseSchema', () => {
   });
 });
 
-describe('analyzeCallbackPayloadSchema', () => {
+describe('processAnalyzeCallbackPayloadSchema', () => {
   it('accepts a successful callback', () => {
-    const result = analyzeCallbackPayloadSchema.safeParse({
-      idea_model_id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
+    const result = processAnalyzeCallbackPayloadSchema.safeParse({
+      process_id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
+      submission_id: 'b1eebc99-9c0b-4ef8-bb6d-6bb9bd380a22',
       gap_analysis_result: {
         gaps: [
           {
@@ -148,28 +149,117 @@ describe('analyzeCallbackPayloadSchema', () => {
   });
 
   it('accepts an error callback', () => {
-    const result = analyzeCallbackPayloadSchema.safeParse({
-      idea_model_id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
+    const result = processAnalyzeCallbackPayloadSchema.safeParse({
+      process_id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
       error: true,
       error_message: 'Claude CLI timed out after 120s',
     });
     expect(result.success).toBe(true);
   });
 
-  it('rejects invalid UUID for idea_model_id', () => {
-    const result = analyzeCallbackPayloadSchema.safeParse({
-      idea_model_id: 'not-a-valid-uuid',
+  it('rejects invalid UUID for process_id', () => {
+    const result = processAnalyzeCallbackPayloadSchema.safeParse({
+      process_id: 'not-a-valid-uuid',
     });
     expect(result.success).toBe(false);
   });
 
-  it('accepts callback with no metadata', () => {
-    const result = analyzeCallbackPayloadSchema.safeParse({
-      idea_model_id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
+  it('accepts callback with no metadata or submission_id', () => {
+    const result = processAnalyzeCallbackPayloadSchema.safeParse({
+      process_id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
       gap_analysis_result: {
         gaps: [],
         completeness_score: 1.0,
       },
+    });
+    expect(result.success).toBe(true);
+  });
+});
+
+describe('gapExtractionSchema — 3-bucket taxonomy (M3)', () => {
+  const base = {
+    stage: 'customer_acquisition',
+    description: 'Influencer budget split never disclosed',
+    severity: 5,
+    researchability: 'low',
+  };
+
+  it('defaults gap_type to open_question for legacy payloads', () => {
+    const result = gapExtractionSchema.safeParse(base);
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.gap_type).toBe('open_question');
+  });
+
+  it('accepts a full withheld gap with evidence', () => {
+    const result = gapExtractionSchema.safeParse({
+      ...base,
+      gap_type: 'withheld',
+      withheld_types: ['verbal_withhold', 'undemonstrated_claim'],
+      impact: 'blocking',
+      recommendation: 'seek_elsewhere',
+      evidence_quote: 'our special sauce... a far majority of our spending',
+      evidence_timestamp: '07:42',
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.withheld_types).toEqual([
+        'verbal_withhold',
+        'undemonstrated_claim',
+      ]);
+    }
+  });
+
+  it('strips withheld_types when gap_type is not withheld (DB check constraint)', () => {
+    const result = gapExtractionSchema.safeParse({
+      ...base,
+      gap_type: 'assumption',
+      withheld_types: ['pointer_to_paid'],
+    });
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.withheld_types).toBeUndefined();
+  });
+
+  it('rejects an unknown withheld type', () => {
+    const result = gapExtractionSchema.safeParse({
+      ...base,
+      gap_type: 'withheld',
+      withheld_types: ['telepathic_withhold'],
+    });
+    expect(result.success).toBe(false);
+  });
+});
+
+describe('processAnalyzeCallbackPayloadSchema — flat runner shape (M-cutover fix)', () => {
+  it('normalizes top-level gaps into gap_analysis_result', () => {
+    const result = processAnalyzeCallbackPayloadSchema.safeParse({
+      process_id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
+      submission_id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a22',
+      gaps: [
+        {
+          stage: 'validation',
+          description: 'No pricing benchmark given',
+          severity: 3,
+          researchability: 'high',
+        },
+      ],
+      completeness_score: 0.4,
+      analysis_notes: 'flat shape from generic runner',
+      metadata: { duration_ms: 61234, num_turns: 3, total_cost_usd: 0.08 },
+      run_id: 'analyze_x_123',
+      phase: 'analyze',
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.gap_analysis_result?.gaps).toHaveLength(1);
+      expect(result.data.gap_analysis_result?.completeness_score).toBe(0.4);
+      expect(result.data.metadata?.total_cost_usd).toBe(0.08);
+    }
+  });
+
+  it('still accepts the legacy nested shape', () => {
+    const result = processAnalyzeCallbackPayloadSchema.safeParse({
+      process_id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
+      gap_analysis_result: { gaps: [], completeness_score: 1.0 },
     });
     expect(result.success).toBe(true);
   });

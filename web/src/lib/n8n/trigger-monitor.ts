@@ -1,35 +1,26 @@
+import { buildMonitorPrompt } from '@/lib/prompts/build/monitor';
+import { triggerClaudePhase } from './webhook-client';
+
+/** Trigger MONITOR via the generic Claude Phase Runner. */
 export async function triggerMonitorWorkflow(params: {
   executionLogId: string;
   playbookId: string;
   submissionId: string;
 }): Promise<boolean> {
-  const webhookUrl = `${process.env.N8N_WEBHOOK_BASE_URL}/webhook/monitor`;
   try {
-    const res = await fetch(webhookUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Webhook-Secret': process.env.N8N_WEBHOOK_SECRET!,
-      },
-      body: JSON.stringify({
+    const prompt = await buildMonitorPrompt(params.executionLogId);
+    return await triggerClaudePhase({
+      phase: 'monitor',
+      ids: { executionLogId: params.executionLogId },
+      prompt,
+      passthrough: {
         execution_log_id: params.executionLogId,
         playbook_id: params.playbookId,
         submission_id: params.submissionId,
-      }),
+      },
     });
-    if (!res.ok) {
-      console.error(
-        `n8n monitor webhook returned ${res.status} for execution log ${params.executionLogId}`,
-      );
-      return false;
-    }
-    return true;
   } catch (err) {
-    // Non-fatal: monitoring can be retried manually.
-    console.error(
-      `n8n monitor webhook call failed for execution log ${params.executionLogId}:`,
-      err,
-    );
+    console.error(`MONITOR trigger failed for execution ${params.executionLogId}:`, err);
     return false;
   }
 }

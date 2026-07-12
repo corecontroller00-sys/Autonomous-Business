@@ -49,8 +49,47 @@ describe('diagnoseCallbackPayloadSchema', () => {
           {
             stage: 'execution',
             description: 'Missing A/B testing capability',
+            severity: 4,
+            researchability: 'high',
+          },
+        ],
+      },
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it('clamps gap_addendum severity above 5 to the gaps table 1-5 range', () => {
+    // Clamped, not rejected — an out-of-range severity from the model must
+    // not discard the whole diagnosis.
+    const result = diagnoseCallbackPayloadSchema.safeParse({
+      ...validPayload,
+      gap_addendum: {
+        gaps: [
+          {
+            stage: 'execution',
+            description: 'Missing A/B testing capability',
             severity: 7,
             researchability: 'high',
+          },
+        ],
+      },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.gap_addendum?.gaps[0].severity).toBe(5);
+    }
+  });
+
+  it('accepts gap_addendum researchability experiment_only', () => {
+    const result = diagnoseCallbackPayloadSchema.safeParse({
+      ...validPayload,
+      gap_addendum: {
+        gaps: [
+          {
+            stage: 'execution',
+            description: 'Only testable via live experiment',
+            severity: 3,
+            researchability: 'experiment_only',
           },
         ],
       },

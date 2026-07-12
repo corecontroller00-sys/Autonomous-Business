@@ -4,7 +4,7 @@ import { apiCallsLog } from '@/lib/db/schema';
 export async function logApiCall(params: {
   submissionId?: string;
   ideaModelId?: string;
-  stage: 'ingest' | 'analyze' | 'research' | 'synthesize' | 'execute' | 'monitor' | 'diagnose' | 'iterate';
+  stage: 'ingest' | 'analyze' | 'research' | 'synthesize' | 'plan_revision' | 'execute' | 'monitor' | 'diagnose' | 'iterate';
   serviceName: string;
   operation: string;
   modelVersion?: string;

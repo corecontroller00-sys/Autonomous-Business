@@ -56,7 +56,7 @@ describe('researchCallbackPayloadSchema', () => {
     expect(result.success).toBe(false);
   });
 
-  it('rejects credibility score out of range (>1)', () => {
+  it('drops a source with credibility score out of range (>1)', () => {
     const payload = {
       ...validPayload,
       dossiers: [
@@ -72,10 +72,13 @@ describe('researchCallbackPayloadSchema', () => {
       ],
     };
     const result = researchCallbackPayloadSchema.safeParse(payload);
-    expect(result.success).toBe(false);
+    // Lenient collections (M-cutover fix): the malformed source is shed,
+    // the payload survives — one bad item must not lose the research run.
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.dossiers[0].sources).toHaveLength(0);
   });
 
-  it('rejects invalid platform value', () => {
+  it('drops a source with an invalid platform value', () => {
     const payload = {
       ...validPayload,
       dossiers: [
@@ -91,10 +94,13 @@ describe('researchCallbackPayloadSchema', () => {
       ],
     };
     const result = researchCallbackPayloadSchema.safeParse(payload);
-    expect(result.success).toBe(false);
+    // Lenient collections (M-cutover fix): the malformed source is shed,
+    // the payload survives — one bad item must not lose the research run.
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.dossiers[0].sources).toHaveLength(0);
   });
 
-  it('rejects excerpt exceeding 1000 chars', () => {
+  it('drops a source whose excerpt exceeds 1000 chars', () => {
     const payload = {
       ...validPayload,
       dossiers: [
@@ -110,7 +116,10 @@ describe('researchCallbackPayloadSchema', () => {
       ],
     };
     const result = researchCallbackPayloadSchema.safeParse(payload);
-    expect(result.success).toBe(false);
+    // Lenient collections (M-cutover fix): the malformed source is shed,
+    // the payload survives — one bad item must not lose the research run.
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.dossiers[0].sources).toHaveLength(0);
   });
 
   it('accepts a valid minimal error payload', () => {
@@ -175,5 +184,57 @@ describe('researchCallbackPayloadSchema', () => {
       expect(result.data.dossiers[1].conflicts).toHaveLength(1);
       expect(result.data.dossiers[1].conflicts[0].resolution).toBe('a_b_test');
     }
+  });
+});
+
+describe('lenient collections (research run must survive malformed sub-items)', () => {
+  const baseSource = {
+    url: 'https://example.com/a',
+    platform: 'blog',
+    credibility_score: 0.8,
+    credibility_breakdown: {
+      verifiable_outcomes: 0.5,
+      practitioner_indicators: 0.5,
+      cross_source_corroboration: 0.5,
+      recency: 0.5,
+      engagement_quality: 0.5,
+    },
+    gap_coverage: 'partial',
+  };
+
+  it('drops a string conflict (the exact live failure) but keeps the dossier', () => {
+    const result = researchCallbackPayloadSchema.safeParse({
+      submission_id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
+      dossiers: [
+        {
+          gap_id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a22',
+          sources: [baseSource],
+          conflicts: ['sources disagree about pricing cadence'],
+          overall_coverage: 'partial',
+        },
+      ],
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.dossiers).toHaveLength(1);
+      expect(result.data.dossiers[0].conflicts).toHaveLength(0);
+      expect(result.data.dossiers[0].sources).toHaveLength(1);
+    }
+  });
+
+  it('drops a malformed dossier but keeps its valid siblings', () => {
+    const result = researchCallbackPayloadSchema.safeParse({
+      submission_id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
+      dossiers: [
+        { gap_id: 'not-a-uuid', sources: [], overall_coverage: 'none' },
+        {
+          gap_id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a22',
+          sources: [baseSource],
+          overall_coverage: 'full',
+        },
+      ],
+    });
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.dossiers).toHaveLength(1);
   });
 });
