@@ -13,9 +13,9 @@ import { Label } from '@/components/ui/label';
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 type SubmissionStatus =
-  | 'pending_validation' | 'queued' | 'processing' | 'ingested'
+  | 'pending_validation' | 'queued' | 'processing' | 'ingested' | 'analyzed'
   | 'pending_review' | 'approved' | 'rejected' | 'unprocessable' | 'failed'
-  | 'researched' | 'synthesized' | 'executing' | 'monitoring'
+  | 'researched' | 'synthesized' | 'planning' | 'executing' | 'monitoring'
   | 'diagnosed' | 'succeeded' | 'abandoned';
 
 interface ProcessStepData {
@@ -104,6 +104,48 @@ interface ProcessData {
   tools: ProcessToolData[];
   metrics: ProcessMetricData[];
   assumptions: ProcessAssumptionData[];
+  gapReports?: GapReportData[];
+  /** Original ANALYZE completeness score of the latest gap report (unchanged). */
+  originalCompleteness?: number | null;
+  /** Derived effective completeness after research closed gaps; null pre-research. */
+  postResearchCompleteness?: number | null;
+}
+
+interface GapLibraryMatch {
+  id: string;
+  status: string; // suggested | accepted | rejected | applied
+  similarity: string;
+  fitScore: string | null;
+  fitVerdict: string | null;
+  fitAssessment: string | null;
+  libraryProcessId: string;
+  libraryProcessName: string;
+  libraryProcessStatus: string;
+  businessFunction: string;
+  timesSucceeded: number;
+}
+
+interface GapData {
+  id: string;
+  stage: string;
+  description: string;
+  severity: number;
+  researchability: string;
+  status: string;
+  gapType?: 'assumption' | 'open_question' | 'withheld';
+  impact?: string | null;
+  recommendation?: string | null;
+  evidenceQuote?: string | null;
+  matches?: GapLibraryMatch[];
+}
+
+interface GapReportData {
+  id: string;
+  completenessScore: string;
+  iteration: number;
+  analysisNotes: string | null;
+  frameworkVariant: string;
+  gaps: GapData[];
 }
 
 interface SourceMetadata {
@@ -185,11 +227,24 @@ interface ResearchConflict {
   resolution: string | null;
 }
 
+interface DossierGapContext {
+  gap_id: string;
+  gap_description: string;
+  gap_type: 'assumption' | 'open_question' | 'withheld';
+  severity: number;
+  gap_status: string;
+  process_number: number | null;
+  process_name: string | null;
+}
+
 interface ResearchDossier {
   id: string;
   gapId: string | null;
   gapTitle: string | null;
   summary: string | null;
+  synthesisNotes: string | null;
+  overallCoverage: 'full' | 'partial' | 'tangential' | 'none' | null;
+  gap: DossierGapContext | null;
   sources: ResearchSource[];
   conflicts: ResearchConflict[];
   createdAt: string;
@@ -205,6 +260,8 @@ interface PlaybookStep {
   description: string;
   automationTier: 'full_auto' | 'semi_auto' | 'manual';
   estimatedDuration: string | null;
+  estimatedCostUsd: string | null;
+  toolsRequired: string[] | null;
 }
 
 interface PlaybookMVT {
@@ -268,7 +325,7 @@ interface TimelineData {
 }
 
 const PIPELINE_PHASES = [
-  'INGEST', 'ANALYZE', 'RESEARCH', 'SYNTHESIZE', 'EXECUTE', 'MONITOR', 'DIAGNOSE', 'DONE',
+  'INGEST', 'ANALYZE', 'RESEARCH', 'SYNTHESIZE', 'PLAN', 'EXECUTE', 'MONITOR', 'DIAGNOSE', 'DONE',
 ] as const;
 
 /** Map submission status to the pipeline phase that is active or completed. */
@@ -276,12 +333,14 @@ function statusToPhaseIndex(status: SubmissionStatus): number {
   switch (status) {
     case 'pending_validation': case 'queued': case 'processing': return 0;
     case 'ingested': case 'pending_review': case 'approved': return 1;
-    case 'researched': return 2;
-    case 'synthesized': return 3;
-    case 'executing': return 4;
-    case 'monitoring': return 5;
-    case 'diagnosed': return 6;
-    case 'succeeded': return 7;
+    case 'analyzed': return 2;
+    case 'researched': return 3;
+    case 'synthesized': return 4;
+    case 'planning': return 5;
+    case 'executing': return 6;
+    case 'monitoring': return 7;
+    case 'diagnosed': return 8;
+    case 'succeeded': return 8;
     case 'rejected': case 'unprocessable': case 'failed': case 'abandoned': return -1;
     default: return 0;
   }
@@ -314,6 +373,7 @@ const STATUS_COLORS: Record<SubmissionStatus, string> = {
   queued: 'bg-blue-100 text-blue-700',
   processing: 'bg-yellow-100 text-yellow-700',
   ingested: 'bg-green-100 text-green-700',
+  analyzed: 'bg-teal-100 text-teal-700',
   pending_review: 'bg-purple-100 text-purple-700',
   approved: 'bg-green-200 text-green-800',
   rejected: 'bg-red-100 text-red-700',
@@ -321,6 +381,7 @@ const STATUS_COLORS: Record<SubmissionStatus, string> = {
   failed: 'bg-red-200 text-red-800',
   researched: 'bg-teal-100 text-teal-700',
   synthesized: 'bg-cyan-100 text-cyan-700',
+  planning: 'bg-sky-100 text-sky-700',
   executing: 'bg-indigo-100 text-indigo-700',
   monitoring: 'bg-violet-100 text-violet-700',
   diagnosed: 'bg-fuchsia-100 text-fuchsia-700',
@@ -423,49 +484,316 @@ function SourceMetadataSection({ meta }: { meta: SourceMetadata }) {
 
 // ─── Process Card ─────────────────────────────────────────────────────────────
 
-function AnalyzeButton({ processId, analyzeStatus }: { processId: string; analyzeStatus?: string }) {
-  const [loading, setLoading] = useState(false);
-  const [status, setStatus] = useState(analyzeStatus ?? 'pending');
-
-  const isActive = status === 'queued' || status === 'processing';
-  const isCompleted = status === 'completed';
-
-  async function handleAnalyze() {
-    setLoading(true);
-    try {
-      const res = await fetch(`/api/processes/${processId}/analyze`, { method: 'POST' });
-      if (res.ok) {
-        setStatus('queued');
-      }
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  if (isCompleted) {
+function AnalyzeStatusBadge({ analyzeStatus }: { analyzeStatus?: string }) {
+  const status = analyzeStatus ?? 'pending';
+  if (status === 'completed') {
     return (
       <Badge variant="outline" className="text-xs border-green-300 text-green-700 bg-green-50">
         Analysis complete
       </Badge>
     );
   }
-
-  if (isActive) {
+  if (status === 'queued' || status === 'processing') {
     return (
       <Badge variant="outline" className="text-xs border-yellow-300 text-yellow-700 bg-yellow-50 animate-pulse">
         {status === 'queued' ? 'Queued for analysis…' : 'Analyzing…'}
       </Badge>
     );
   }
+  if (status === 'failed') {
+    return (
+      <Badge variant="outline" className="text-xs border-red-300 text-red-700 bg-red-50">
+        Analysis failed
+      </Badge>
+    );
+  }
+  return null;
+}
 
+function severityBadge(severity: number) {
+  const colors: Record<number, string> = {
+    5: 'bg-red-100 text-red-800 border-red-200',
+    4: 'bg-orange-100 text-orange-800 border-orange-200',
+    3: 'bg-yellow-100 text-yellow-800 border-yellow-200',
+    2: 'bg-blue-100 text-blue-800 border-blue-200',
+    1: 'bg-gray-100 text-gray-600 border-gray-200',
+  };
+  const labels: Record<number, string> = {
+    5: 'Blocking', 4: 'Critical', 3: 'Degrading', 2: 'Suboptimal', 1: 'Cosmetic',
+  };
   return (
-    <Button size="sm" variant="outline" onClick={handleAnalyze} disabled={loading}>
-      {loading ? 'Triggering…' : status === 'failed' ? 'Retry Analysis' : 'Analyze'}
-    </Button>
+    <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium border ${colors[severity] || colors[3]}`}>
+      {labels[severity] || `Sev ${severity}`}
+    </span>
   );
 }
 
-function ProcessCard({ process }: { process: ProcessData }) {
+function gapTypeBadge(gapType?: GapData['gapType']) {
+  if (!gapType) return null;
+  const variant =
+    gapType === 'withheld' ? 'destructive' : gapType === 'assumption' ? 'secondary' : 'outline';
+  return (
+    <Badge variant={variant} className="text-[10px] flex-shrink-0 capitalize">
+      {gapType.replace('_', ' ')}
+    </Badge>
+  );
+}
+
+function coverageBadge(coverage: ResearchDossier['overallCoverage']) {
+  if (!coverage) return null;
+  const colors: Record<string, string> = {
+    full: 'border-emerald-300 text-emerald-700 bg-emerald-50',
+    partial: 'border-yellow-300 text-yellow-700 bg-yellow-50',
+    tangential: 'border-orange-300 text-orange-700 bg-orange-50',
+    none: 'border-red-300 text-red-700 bg-red-50',
+  };
+  return (
+    <Badge variant="outline" className={`text-[10px] flex-shrink-0 capitalize ${colors[coverage] ?? ''}`}>
+      {coverage} coverage
+    </Badge>
+  );
+}
+
+function truncateText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  return `${text.slice(0, max).trimEnd()}…`;
+}
+
+function fitVerdictBadge(verdict: string) {
+  const colors: Record<string, string> = {
+    strong: 'border-green-300 text-green-700 bg-green-50',
+    partial: 'border-amber-300 text-amber-700 bg-amber-50',
+    poor: 'border-red-300 text-red-700 bg-red-50',
+  };
+  return (
+    <Badge
+      variant="outline"
+      className={`text-[10px] flex-shrink-0 ${colors[verdict] ?? ''}`}
+    >
+      {verdict} fit
+    </Badge>
+  );
+}
+
+function GapLibrarySuggestions({ gap, onChanged }: { gap: GapData; onChanged?: () => void }) {
+  const [pendingId, setPendingId] = useState<string | null>(null);
+
+  const visible = (gap.matches ?? []).filter((m) => m.status !== 'rejected');
+  if (visible.length === 0) return null;
+
+  async function decide(matchId: string, action: 'accept' | 'reject') {
+    setPendingId(matchId);
+    try {
+      const res = await fetch(`/api/gaps/${gap.id}/matches/${matchId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      if (res.ok) onChanged?.();
+    } finally {
+      setPendingId(null);
+    }
+  }
+
+  return (
+    <div className="rounded border bg-muted/40 p-2 space-y-1.5">
+      <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+        Library suggestions
+      </div>
+      {visible.map((m) => (
+        <div key={m.id} className="flex items-start gap-2">
+          <div className="flex-1 min-w-0">
+            <Link
+              href={`/library/${m.libraryProcessId}`}
+              className="font-medium text-blue-600 hover:underline"
+            >
+              {m.libraryProcessName}
+            </Link>
+            <span className="text-muted-foreground">
+              {' '}· {Math.round(parseFloat(m.similarity) * 100)}% match
+            </span>{' '}
+            {m.fitVerdict && fitVerdictBadge(m.fitVerdict)}
+            {m.fitAssessment && (
+              <p className="text-muted-foreground mt-0.5">{m.fitAssessment}</p>
+            )}
+          </div>
+          {m.status === 'suggested' ? (
+            <div className="flex gap-1 flex-shrink-0">
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-6 px-2 text-[10px]"
+                disabled={pendingId === m.id}
+                onClick={() => decide(m.id, 'accept')}
+              >
+                Accept
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-6 px-2 text-[10px]"
+                disabled={pendingId === m.id}
+                onClick={() => decide(m.id, 'reject')}
+              >
+                Reject
+              </Button>
+            </div>
+          ) : (
+            <Badge variant="outline" className="text-[10px] flex-shrink-0">
+              {m.status}
+            </Badge>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function GapReportSection({
+  reports,
+  submissionId,
+  onRefresh,
+  postResearchCompleteness,
+}: {
+  reports: GapReportData[];
+  submissionId?: string;
+  onRefresh?: () => void;
+  postResearchCompleteness?: number | null;
+}) {
+  const [researchLoading, setResearchLoading] = useState(false);
+  const latest = reports[reports.length - 1];
+  const score = parseFloat(latest.completenessScore);
+  const scorePercent = Math.round(score * 100);
+  const postScore = postResearchCompleteness ?? null;
+  const postPercent = postScore != null ? Math.round(postScore * 100) : null;
+  const sorted = [...latest.gaps].sort((a, b) => b.severity - a.severity);
+
+  // "Research anyway" applies when every open gap is waiting on a library
+  // suggestion decision (research was gated by the library).
+  const openGaps = latest.gaps.filter((g) => g.status === 'open');
+  const allOpenMatched =
+    openGaps.length > 0 &&
+    openGaps.every((g) => (g.matches ?? []).some((m) => m.status === 'suggested'));
+
+  async function handleResearchAnyway() {
+    if (!submissionId) return;
+    setResearchLoading(true);
+    try {
+      const res = await fetch(`/api/submissions/${submissionId}/research`, {
+        method: 'POST',
+      });
+      if (res.ok) onRefresh?.();
+    } finally {
+      setResearchLoading(false);
+    }
+  }
+
+  return (
+    <div>
+      <div className="flex flex-wrap items-center justify-between gap-y-1.5 mb-3">
+        <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+          Gap Analysis
+        </h4>
+        <div className="flex items-center gap-2">
+          {allOpenMatched && submissionId && (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-6 px-2 text-[10px]"
+              disabled={researchLoading}
+              onClick={handleResearchAnyway}
+            >
+              Research anyway
+            </Button>
+          )}
+          <span className="text-xs text-muted-foreground">Completeness</span>
+          <div className="w-20 h-2 bg-muted rounded-full overflow-hidden">
+            <div
+              className={`h-full rounded-full ${score >= 0.7 ? 'bg-green-500' : score >= 0.4 ? 'bg-yellow-500' : 'bg-red-500'}`}
+              style={{ width: `${scorePercent}%` }}
+            />
+          </div>
+          <span className="text-xs font-semibold">
+            {scorePercent}%
+            {postPercent != null && (
+              <span className="font-normal text-muted-foreground"> initial</span>
+            )}
+          </span>
+          {postPercent != null && (
+            <>
+              <span className="text-xs text-muted-foreground" aria-hidden>→</span>
+              <div className="w-20 h-2 bg-muted rounded-full overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-emerald-500"
+                  style={{ width: `${postPercent}%` }}
+                />
+              </div>
+              <span className="text-xs font-semibold text-emerald-700">
+                {postPercent}%
+                <span className="font-normal text-muted-foreground"> with research</span>
+              </span>
+            </>
+          )}
+        </div>
+      </div>
+      {latest.analysisNotes && (
+        <p className="text-xs text-muted-foreground mb-3 italic">{latest.analysisNotes}</p>
+      )}
+      <div className="space-y-2">
+        {sorted.map((gap) => (
+          <div key={gap.id} className="text-xs rounded border p-2 bg-card space-y-1.5">
+            <div className="flex flex-wrap items-start gap-2">
+              {severityBadge(gap.severity)}
+              {gapTypeBadge(gap.gapType)}
+              <div className="flex-1 min-w-[12rem]">
+                <span className="font-medium text-muted-foreground">[{gap.stage}]</span>{' '}
+                <span>{gap.description}</span>
+              </div>
+              {gap.status === 'resolved_by_library' && (
+                <Badge
+                  variant="outline"
+                  className="text-[10px] flex-shrink-0 border-emerald-300 text-emerald-700 bg-emerald-50"
+                >
+                  resolved by library
+                </Badge>
+              )}
+              <Badge variant="outline" className="text-[10px] flex-shrink-0">
+                {gap.researchability}
+              </Badge>
+            </div>
+            {(gap.impact || gap.recommendation) && (
+              <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-muted-foreground">
+                {gap.impact && <span>Impact: {gap.impact}</span>}
+                {gap.recommendation && (
+                  <span>Recommendation: {gap.recommendation.replace(/_/g, ' ')}</span>
+                )}
+              </div>
+            )}
+            {gap.evidenceQuote && (
+              <blockquote className="pl-2 border-l-2 border-muted italic text-muted-foreground">
+                &ldquo;{gap.evidenceQuote}&rdquo;
+              </blockquote>
+            )}
+            <GapLibrarySuggestions gap={gap} onChanged={onRefresh} />
+          </div>
+        ))}
+      </div>
+      <div className="mt-2 text-[10px] text-muted-foreground">
+        {latest.gaps.length} gaps identified · Iteration {latest.iteration}
+      </div>
+    </div>
+  );
+}
+
+function ProcessCard({
+  process,
+  submissionId,
+  onRefresh,
+}: {
+  process: ProcessData;
+  submissionId?: string;
+  onRefresh?: () => void;
+}) {
   const depth = parseFloat(process.depthScore);
   const depthPercent = Math.round(depth * 100);
 
@@ -505,11 +833,21 @@ function ProcessCard({ process }: { process: ProcessData }) {
           </div>
         )}
 
-        {/* Analyze button */}
+        {/* Analyze status */}
         <div className="mt-3">
-          <AnalyzeButton processId={process.id} analyzeStatus={process.analyzeStatus} />
+          <AnalyzeStatusBadge analyzeStatus={process.analyzeStatus} />
         </div>
       </div>
+
+      {/* Gap Analysis Results */}
+      {process.gapReports && process.gapReports.length > 0 && (
+        <GapReportSection
+          reports={process.gapReports}
+          submissionId={submissionId}
+          onRefresh={onRefresh}
+          postResearchCompleteness={process.postResearchCompleteness}
+        />
+      )}
 
       {/* Steps */}
       {process.steps.length > 0 && (
@@ -620,8 +958,8 @@ function ProcessCard({ process }: { process: ProcessData }) {
                 <p className="text-sm font-medium">{df.name}</p>
                 <p className="text-xs text-foreground">{df.description}</p>
                 {df.options.length > 0 && (
-                  <div className="rounded border overflow-hidden">
-                    <table className="w-full text-xs">
+                  <div className="rounded border overflow-x-auto">
+                    <table className="w-full min-w-[480px] text-xs">
                       <thead className="bg-muted/50">
                         <tr>
                           <th className="text-left px-2 py-1 font-medium">Option</th>
@@ -713,8 +1051,8 @@ function ProcessCard({ process }: { process: ProcessData }) {
       {process.metrics.length > 0 && (
         <div>
           <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Claimed Metrics</h4>
-          <div className="rounded-md border overflow-hidden">
-            <table className="w-full text-sm">
+          <div className="rounded-md border overflow-x-auto">
+            <table className="w-full min-w-[360px] text-sm">
               <thead className="bg-muted/50">
                 <tr>
                   <th className="text-left px-3 py-2 text-xs font-medium">Metric</th>
@@ -844,8 +1182,8 @@ function ExecutionLog({ logs, defaultOpen }: { logs: LogsData; defaultOpen: bool
               <CardTitle className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Workflow Runs</CardTitle>
             </CardHeader>
             <CardContent className="px-4 pb-3 pt-0">
-              <div className="rounded-md border overflow-hidden">
-                <table className="w-full text-xs">
+              <div className="rounded-md border overflow-x-auto">
+                <table className="w-full min-w-[480px] text-xs">
                   <thead className="bg-muted/50">
                     <tr>
                       <th className="text-left px-3 py-1.5 font-medium">Status</th>
@@ -885,8 +1223,8 @@ function ExecutionLog({ logs, defaultOpen }: { logs: LogsData; defaultOpen: bool
               <CardTitle className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">API Costs</CardTitle>
             </CardHeader>
             <CardContent className="px-4 pb-3 pt-0">
-              <div className="rounded-md border overflow-hidden">
-                <table className="w-full text-xs">
+              <div className="rounded-md border overflow-x-auto">
+                <table className="w-full min-w-[520px] text-xs">
                   <thead className="bg-muted/50">
                     <tr>
                       <th className="text-left px-3 py-1.5 font-medium">Service</th>
@@ -984,6 +1322,9 @@ export default function SubmissionDetailPage() {
   // Logs state
   const [logs, setLogs] = useState<LogsData | null>(null);
 
+  // Analyze all state
+  const [analyzeAllLoading, setAnalyzeAllLoading] = useState(false);
+
   // Pipeline phase data
   const [researchData, setResearchData] = useState<ResearchData | null>(null);
   const [playbookData, setPlaybookData] = useState<PlaybookData | null>(null);
@@ -1003,11 +1344,9 @@ export default function SubmissionDetailPage() {
     setLoading(false);
   }, [id]);
 
-  // Poll while submission is actively processing
-  const shouldPoll =
-    submission?.status === 'queued' ||
-    submission?.status === 'processing' ||
-    submission?.status === 'executing';
+  // Poll while submission is in any non-terminal state
+  const TERMINAL_STATUSES = new Set(['rejected', 'unprocessable', 'failed', 'succeeded', 'abandoned']);
+  const shouldPoll = !!submission && !TERMINAL_STATUSES.has(submission.status);
 
   useEffect(() => {
     fetchSubmission();
@@ -1035,7 +1374,7 @@ export default function SubmissionDetailPage() {
   // Status helpers for conditional rendering
   const STATUS_ORDER: SubmissionStatus[] = [
     'pending_validation', 'queued', 'processing', 'ingested', 'pending_review', 'approved',
-    'researched', 'synthesized', 'executing', 'monitoring', 'diagnosed', 'succeeded',
+    'analyzed', 'researched', 'synthesized', 'planning', 'executing', 'monitoring', 'diagnosed', 'succeeded',
   ];
 
   const statusAtLeast = (target: SubmissionStatus): boolean => {
@@ -1057,16 +1396,53 @@ export default function SubmissionDetailPage() {
     if (!submission || !showResearch) return;
     fetch(`/api/submissions/${id}/research`)
       .then((res) => (res.ok ? res.json() : null))
-      .then((data) => { if (data) setResearchData(data); })
+      .then((data) => {
+        if (data) setResearchData({ dossiers: data.data ?? data.dossiers ?? [] });
+      })
       .catch(() => {});
   }, [id, submission?.status, showResearch]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Fetch playbooks
+  // Fetch playbooks (served by GET /api/submissions/[id]/synthesize)
   useEffect(() => {
     if (!submission || !showPlaybook) return;
-    fetch(`/api/submissions/${id}/playbooks`)
+    fetch(`/api/submissions/${id}/synthesize`)
       .then((res) => (res.ok ? res.json() : null))
-      .then((data) => { if (data) setPlaybookData(data); })
+      .then((data) => {
+        if (!data) return;
+        const rawPlaybooks = data.data ?? data.playbooks ?? [];
+        // Transform snake_case DB fields to camelCase for the page
+        const playbooks = rawPlaybooks.map((pb: Record<string, unknown>) => {
+          const mvtRaw = pb.mvt as Record<string, unknown> | null;
+          const stepsRaw = (pb.steps ?? []) as Record<string, unknown>[];
+          return {
+            id: pb.id,
+            name: pb.name ?? pb.variantLabel ?? `Playbook v${pb.version ?? 1}`,
+            version: pb.version ?? 1,
+            status: pb.status ?? 'draft',
+            budgetCapUsd: pb.budgetCapUsd ?? pb.budget_cap_usd ?? null,
+            timeBudgetDays: pb.timeBudgetDays ?? pb.time_budget_days ?? null,
+            mvt: mvtRaw ? {
+              coreAssumption: mvtRaw.coreAssumption ?? mvtRaw.core_assumption ?? '',
+              testType: mvtRaw.testType ?? mvtRaw.test_type ?? '',
+              successThreshold: mvtRaw.successThreshold ?? mvtRaw.success_threshold ?? null,
+              failureThreshold: mvtRaw.failureThreshold ?? mvtRaw.failure_threshold ?? null,
+            } : null,
+            steps: stepsRaw.map((s: Record<string, unknown>) => ({
+              stepNumber: s.stepNumber ?? s.step_number ?? 0,
+              title: s.title ?? s.action ?? '',
+              description: s.description ?? s.successCriteria ?? s.success_criteria ?? '',
+              automationTier: s.automationTier ?? s.automation_tier ?? 'manual',
+              estimatedDuration: s.estimatedDuration ?? s.estimated_hours
+                ? `${s.estimatedDuration ?? s.estimated_hours ?? s.estimatedHours}h`
+                : null,
+              estimatedCostUsd: s.estimatedCostUsd ?? s.estimated_cost_usd ?? null,
+              toolsRequired: s.toolsRequired ?? s.tools_required ?? null,
+            })),
+            createdAt: pb.createdAt ?? pb.created_at ?? new Date().toISOString(),
+          };
+        });
+        setPlaybookData({ playbooks });
+      })
       .catch(() => {});
   }, [id, submission?.status, showPlaybook]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1075,7 +1451,32 @@ export default function SubmissionDetailPage() {
     if (!submission || !showDiagnosis) return;
     fetch(`/api/submissions/${id}/diagnosis`)
       .then((res) => (res.ok ? res.json() : null))
-      .then((data) => { if (data) setDiagnosisData(data); })
+      .then((data) => {
+        if (!data) return;
+        // API returns an array of reports — take the latest one
+        const reports = Array.isArray(data) ? data : [data];
+        if (reports.length === 0) return;
+        const latest = reports[reports.length - 1];
+        setDiagnosisData({
+          id: latest.id,
+          classification: latest.classification ?? 'insufficient_data',
+          recommendation: latest.recommendation ?? 'research',
+          regressionDetected: latest.regressionDetected ?? false,
+          summary: latest.summary ?? null,
+          hypotheses: (latest.hypotheses ?? []).map((h: Record<string, unknown>) => ({
+            hypothesis: h.hypothesis ?? h.description ?? '',
+            confidence: typeof h.confidence === 'number' ? h.confidence : 0,
+            evidence: (h.evidence as string) ?? null,
+          })),
+          changeRequests: (latest.changeRequests ?? []).map((cr: Record<string, unknown>) => ({
+            id: cr.id as string,
+            changeType: (cr.changeType as string) ?? 'unknown',
+            description: (cr.description as string) ?? '',
+            status: (cr.status as string) ?? 'pending',
+          })),
+          createdAt: latest.createdAt ?? new Date().toISOString(),
+        });
+      })
       .catch(() => {});
   }, [id, submission?.status, showDiagnosis]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1084,7 +1485,19 @@ export default function SubmissionDetailPage() {
     if (!submission) return;
     fetch(`/api/submissions/${id}/timeline`)
       .then((res) => (res.ok ? res.json() : null))
-      .then((data) => { if (data) setTimelineData(data); })
+      .then((data) => {
+        if (!data?.events) return;
+        setTimelineData({
+          events: data.events.map((evt: Record<string, unknown>, i: number) => ({
+            id: (evt.id as string) ?? `evt-${i}`,
+            phase: (evt.state as string) ?? (evt.gateType as string) ?? (evt.type as string) ?? '',
+            eventType: (evt.trigger as string) ?? (evt.status as string) ?? (evt.type as string) ?? '',
+            description: (evt.description as string) ?? '',
+            timestamp: evt.timestamp as string,
+            metadata: (evt.metadata as Record<string, unknown>) ?? null,
+          })),
+        });
+      })
       .catch(() => {});
   }, [id, submission?.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1113,6 +1526,21 @@ export default function SubmissionDetailPage() {
       if (res.ok) await fetchSubmission();
     } finally {
       setReprocessLoading(false);
+    }
+  }
+
+  async function handleAnalyzeAll() {
+    if (!submission) return;
+    setAnalyzeAllLoading(true);
+    try {
+      await Promise.all(
+        submission.processes
+          .filter((p) => p.analyzeStatus !== 'completed' && p.analyzeStatus !== 'queued' && p.analyzeStatus !== 'processing')
+          .map((p) => fetch(`/api/processes/${p.id}/analyze`, { method: 'POST' })),
+      );
+      await fetchSubmission();
+    } finally {
+      setAnalyzeAllLoading(false);
     }
   }
 
@@ -1169,26 +1597,54 @@ export default function SubmissionDetailPage() {
             </span>
           </div>
         </CardHeader>
-        <CardContent className="pt-0">
-          <dl className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
-            <div>
-              <dt className="text-muted-foreground">Source</dt>
-              <dd className="font-medium capitalize mt-0.5">{submission.source}</dd>
-            </div>
-            {submission.retryCount > 0 && (
-              <div>
-                <dt className="text-muted-foreground">Retry count</dt>
-                <dd className="font-medium mt-0.5">{submission.retryCount}</dd>
+        <CardContent className="pt-0 space-y-3">
+          {/* Source classification inline */}
+          {submission.sourceMetadata && submission.sourceMetadata.businessModelType && (
+            <>
+              <div className="flex flex-wrap gap-2">
+                {submission.sourceMetadata.businessModelType && (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-slate-100 text-slate-700 capitalize">
+                    {submission.sourceMetadata.businessModelType.replace('_', ' ')}
+                  </span>
+                )}
+                {submission.sourceMetadata.classificationConfidence != null && (
+                  <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${submission.sourceMetadata.classificationConfidence >= 0.7 ? 'bg-green-100 text-green-700' : submission.sourceMetadata.classificationConfidence >= 0.4 ? 'bg-yellow-100 text-yellow-700' : 'bg-red-100 text-red-700'}`}>
+                    {Math.round(submission.sourceMetadata.classificationConfidence * 100)}% confidence
+                  </span>
+                )}
+                {submission.sourceMetadata.timeSensitivity && (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-blue-50 text-blue-600 capitalize">
+                    {submission.sourceMetadata.timeSensitivity.replace('_', ' ')}
+                  </span>
+                )}
               </div>
+              {submission.sourceMetadata.summary && (
+                <p className="text-sm leading-relaxed text-foreground">{submission.sourceMetadata.summary}</p>
+              )}
+              {submission.sourceMetadata.categoryTags && submission.sourceMetadata.categoryTags.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {submission.sourceMetadata.categoryTags.map((tag) => (
+                    <Badge key={tag} variant="secondary" className="text-xs">{tag}</Badge>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+
+          {/* Meta row */}
+          <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs text-muted-foreground">
+            <span>Source: <span className="font-medium text-foreground capitalize">{submission.source}</span></span>
+            <span>Submitted {formatDate(submission.submittedAt)}</span>
+            {submission.processingCompletedAt && (
+              <span>Completed {formatDate(submission.processingCompletedAt)}</span>
             )}
-            <div>
-              <dt className="text-muted-foreground">Status</dt>
-              <dd className="font-medium mt-0.5 capitalize">{submission.status.replace('_', ' ')}</dd>
-            </div>
-          </dl>
+            {submission.retryCount > 0 && (
+              <span>Retries: <span className="font-medium text-foreground">{submission.retryCount}</span></span>
+            )}
+          </div>
 
           {submission.statusReason && (
-            <div className="mt-3 p-2 rounded bg-red-50 border border-red-100 text-xs text-red-700">
+            <div className="p-2 rounded bg-red-50 border border-red-100 text-xs text-red-700">
               Reason: {submission.statusReason}
             </div>
           )}
@@ -1210,6 +1666,9 @@ export default function SubmissionDetailPage() {
 
           {/* Action buttons */}
           <div className="mt-4 flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" asChild>
+              <Link href={`/submissions/${id}/package`}>View package</Link>
+            </Button>
             {canReprocess && (
               <Button
                 size="sm"
@@ -1275,17 +1734,111 @@ export default function SubmissionDetailPage() {
         </CardContent>
       </Card>
 
-      {/* Timeline details */}
-      <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs text-muted-foreground">
-        <span>Submitted {formatDate(submission.submittedAt)}</span>
-        {submission.processingCompletedAt && (
-          <span>Completed {formatDate(submission.processingCompletedAt)}</span>
-        )}
-      </div>
+      {/* Source metadata is now inline in the header card above */}
 
-      {/* Source metadata */}
-      {submission.sourceMetadata && submission.sourceMetadata.businessModelType && (
-        <SourceMetadataSection meta={submission.sourceMetadata} />
+      {/* Gap Analysis Summary — shown when at least one process has a gap report */}
+      {submission.processes.some((p: ProcessData) => p.gapReports && p.gapReports.length > 0) && (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm">Gap Analysis Summary</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="space-y-3">
+              {submission.processes
+                .filter((p: ProcessData) => p.gapReports && p.gapReports.length > 0)
+                .map((p: ProcessData) => {
+                  const report = p.gapReports![p.gapReports!.length - 1];
+                  const score = parseFloat(report.completenessScore);
+                  const pct = Math.round(score * 100);
+                  const post = p.postResearchCompleteness ?? null;
+                  const postPct = post != null ? Math.round(post * 100) : null;
+                  const blocking = report.gaps.filter((g: GapData) => g.severity >= 4).length;
+                  const total = report.gaps.length;
+
+                  return (
+                    <div key={p.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                      <div className="flex-1 min-w-[10rem] truncate font-medium">{p.name}</div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="w-16 h-2 bg-muted rounded-full overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${score >= 0.7 ? 'bg-green-500' : score >= 0.4 ? 'bg-yellow-500' : 'bg-red-500'}`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <span className="w-8 text-right font-semibold">{pct}%</span>
+                        {postPct != null && (
+                          <>
+                            <span className="text-muted-foreground" aria-hidden>→</span>
+                            <div className="w-16 h-2 bg-muted rounded-full overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-emerald-500"
+                                style={{ width: `${postPct}%` }}
+                              />
+                            </div>
+                            <span className="w-8 text-right font-semibold text-emerald-700">{postPct}%</span>
+                          </>
+                        )}
+                        <span className="text-muted-foreground">{total} gaps</span>
+                        {blocking > 0 && (
+                          <Badge variant="destructive" className="text-[10px]">
+                            {blocking} blocking
+                          </Badge>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+
+            {/* Aggregate before → after across processes (post-research only) */}
+            {(() => {
+              const analyzed = submission.processes.filter(
+                (p: ProcessData) => p.gapReports && p.gapReports.length > 0,
+              );
+              const withPost = analyzed.filter(
+                (p: ProcessData) => p.postResearchCompleteness != null,
+              );
+              if (withPost.length === 0) return null;
+              const avg = (nums: number[]) =>
+                Math.round((nums.reduce((s, n) => s + n, 0) / nums.length) * 100);
+              const avgInitial = avg(
+                analyzed.map((p: ProcessData) =>
+                  parseFloat(p.gapReports![p.gapReports!.length - 1].completenessScore),
+                ),
+              );
+              const avgPost = avg(
+                analyzed.map((p: ProcessData) =>
+                  p.postResearchCompleteness != null
+                    ? p.postResearchCompleteness
+                    : parseFloat(p.gapReports![p.gapReports!.length - 1].completenessScore),
+                ),
+              );
+              return (
+                <div className="mt-3 pt-3 border-t flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-medium">Overall completeness</span>
+                  <span className="text-muted-foreground">avg across {analyzed.length} processes:</span>
+                  <span className="font-semibold">{avgInitial}%</span>
+                  <span className="font-normal text-muted-foreground">initial</span>
+                  <span className="text-muted-foreground" aria-hidden>→</span>
+                  <span className="font-semibold text-emerald-700">{avgPost}%</span>
+                  <span className="font-normal text-muted-foreground">with research</span>
+                </div>
+              );
+            })()}
+
+            {/* Next phase guidance */}
+            {submission.status === 'analyzed' && (
+              <div className="mt-4 p-3 rounded-md bg-blue-50 border border-blue-100">
+                <p className="text-xs text-blue-800 font-medium">
+                  All processes analyzed. The next phase is <strong>RESEARCH</strong> — resolving identified gaps through automated research.
+                </p>
+                <p className="text-[10px] text-blue-600 mt-1">
+                  Research auto-triggers when the n8n RESEARCH workflow is configured. Gaps marked &quot;experiment_only&quot; are skipped.
+                </p>
+              </div>
+            )}
+          </CardContent>
+        </Card>
       )}
 
       {/* Processes */}
@@ -1299,39 +1852,68 @@ export default function SubmissionDetailPage() {
         </div>
       ) : (
         <div>
-          <div className="flex items-center gap-2 mb-3">
+          <div className="flex flex-wrap items-center gap-2 mb-3">
             <h2 className="text-sm font-semibold">
               {submission.processes.length === 1
                 ? '1 process extracted'
                 : `${submission.processes.length} processes extracted`}
             </h2>
             <span className="text-xs text-muted-foreground">from this source</span>
+            {(() => {
+              const pending = submission.processes.filter((p) => p.analyzeStatus !== 'completed');
+              const inProgress = submission.processes.some((p) => p.analyzeStatus === 'queued' || p.analyzeStatus === 'processing');
+              if (pending.length === 0) return null;
+              if (inProgress || analyzeAllLoading) {
+                const done = submission.processes.filter((p) => p.analyzeStatus === 'completed').length;
+                return (
+                  <Badge variant="outline" className="ml-auto text-xs border-yellow-300 text-yellow-700 bg-yellow-50 animate-pulse">
+                    Analyzing… {done}/{submission.processes.length} complete
+                  </Badge>
+                );
+              }
+              return (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handleAnalyzeAll}
+                  className="ml-auto"
+                >
+                  Analyze All ({pending.length} remaining)
+                </Button>
+              );
+            })()}
           </div>
 
           {submission.processes.length === 1 ? (
             <Card>
               <CardContent className="pt-6">
-                <ProcessCard process={submission.processes[0]} />
+                <ProcessCard
+                  process={submission.processes[0]}
+                  submissionId={id}
+                  onRefresh={fetchSubmission}
+                />
               </CardContent>
             </Card>
           ) : (
             <Tabs defaultValue="0">
-              <TabsList className="mb-4">
-                {submission.processes.map((proc, i) => {
-                  const depth = parseFloat(proc.depthScore);
-                  return (
-                    <TabsTrigger key={proc.id} value={String(i)} className="gap-1.5">
-                      <span>{proc.name}</span>
-                      <span className={`inline-block w-2 h-2 rounded-full ${depthColor(depth)}`} />
-                    </TabsTrigger>
-                  );
-                })}
-              </TabsList>
+              <div className="mb-4 overflow-x-auto">
+                <TabsList className="w-max justify-start">
+                  {submission.processes.map((proc, i) => {
+                    const depth = parseFloat(proc.depthScore);
+                    return (
+                      <TabsTrigger key={proc.id} value={String(i)} className="gap-1.5 max-w-[260px]">
+                        <span className="truncate">{proc.name}</span>
+                        <span className={`inline-block w-2 h-2 shrink-0 rounded-full ${depthColor(depth)}`} />
+                      </TabsTrigger>
+                    );
+                  })}
+                </TabsList>
+              </div>
               {submission.processes.map((proc, i) => (
                 <TabsContent key={proc.id} value={String(i)}>
                   <Card>
                     <CardContent className="pt-6">
-                      <ProcessCard process={proc} />
+                      <ProcessCard process={proc} submissionId={id} onRefresh={fetchSubmission} />
                     </CardContent>
                   </Card>
                 </TabsContent>
@@ -1352,15 +1934,40 @@ export default function SubmissionDetailPage() {
           <CardContent className="px-4 pb-4 pt-0 space-y-4">
             {researchData.dossiers.map((dossier) => (
               <details key={dossier.id} className="rounded-md border">
-                <summary className="cursor-pointer px-3 py-2 text-sm font-medium select-none hover:bg-muted/50 flex items-center justify-between">
-                  <span>{dossier.gapTitle || 'Research Dossier'}</span>
-                  <span className="text-xs text-muted-foreground ml-2">
-                    {dossier.sources.length} source{dossier.sources.length !== 1 ? 's' : ''}
-                  </span>
+                <summary className="cursor-pointer px-3 py-2 select-none hover:bg-muted/50">
+                  <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 w-[calc(100%-1.25rem)] align-top">
+                    <span className="text-sm font-medium">
+                      {dossier.gap
+                        ? truncateText(dossier.gap.gap_description, 140)
+                        : dossier.gapTitle || 'Research Dossier'}
+                    </span>
+                    {dossier.gap && (
+                      <span className="inline-flex flex-wrap items-center gap-1.5">
+                        {gapTypeBadge(dossier.gap.gap_type)}
+                        {severityBadge(dossier.gap.severity)}
+                        {coverageBadge(dossier.overallCoverage)}
+                        {dossier.gap.process_number != null && dossier.gap.process_name && (
+                          <span className="text-[10px] text-muted-foreground">
+                            P{dossier.gap.process_number} — {dossier.gap.process_name}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                    <span className="text-xs text-muted-foreground ml-auto">
+                      {dossier.sources.length} source{dossier.sources.length !== 1 ? 's' : ''}
+                    </span>
+                  </div>
                 </summary>
                 <div className="px-3 pb-3 space-y-3">
-                  {dossier.summary && (
-                    <p className="text-sm text-foreground leading-relaxed">{dossier.summary}</p>
+                  {dossier.gap && dossier.gap.gap_description.length > 140 && (
+                    <p className="text-xs text-muted-foreground leading-relaxed">
+                      <span className="font-medium">Gap: </span>{dossier.gap.gap_description}
+                    </p>
+                  )}
+                  {(dossier.summary || dossier.synthesisNotes) && (
+                    <p className="text-sm text-foreground leading-relaxed">
+                      {dossier.summary || dossier.synthesisNotes}
+                    </p>
                   )}
 
                   {/* Sources */}
@@ -1415,7 +2022,7 @@ export default function SubmissionDetailPage() {
         </Card>
       )}
 
-      {/* ─── Execution Playbook ────────────────────────────────────────── */}
+      {/* ─── Execution Playbooks ────────────────────────────────────────── */}
       {showPlaybook && playbookData && playbookData.playbooks && playbookData.playbooks.length > 0 && (
         <Card>
           <CardHeader className="py-3 px-4">
@@ -1424,82 +2031,112 @@ export default function SubmissionDetailPage() {
             </CardTitle>
           </CardHeader>
           <CardContent className="px-4 pb-4 pt-0 space-y-4">
-            {playbookData.playbooks.map((playbook) => (
-              <div key={playbook.id} className="rounded-md border p-4 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <h4 className="text-sm font-semibold">{playbook.name}</h4>
-                    <span className="text-[10px] text-muted-foreground">v{playbook.version}</span>
-                  </div>
-                  <Badge variant="outline" className="text-[10px] capitalize">
-                    {playbook.status.replace('_', ' ')}
-                  </Badge>
-                </div>
+            {playbookData.playbooks.map((playbook) => {
+              const autoSteps = playbook.steps.filter((s) => s.automationTier === 'full_auto');
+              const semiSteps = playbook.steps.filter((s) => s.automationTier === 'semi_auto');
+              const manualSteps = playbook.steps.filter((s) => s.automationTier === 'manual');
+              const totalCost = playbook.steps.reduce((sum, s) => sum + (s.estimatedCostUsd ? parseFloat(s.estimatedCostUsd) : 0), 0);
 
-                {/* Budget & Time */}
-                <div className="flex gap-4 text-xs text-muted-foreground">
-                  {playbook.budgetCapUsd && (
-                    <span>Budget: <span className="font-medium text-foreground">${parseFloat(playbook.budgetCapUsd).toFixed(2)}</span></span>
-                  )}
-                  {playbook.timeBudgetDays != null && (
-                    <span>Time: <span className="font-medium text-foreground">{playbook.timeBudgetDays} day{playbook.timeBudgetDays !== 1 ? 's' : ''}</span></span>
-                  )}
-                </div>
-
-                {/* MVT */}
-                {playbook.mvt && (
-                  <div className="rounded border bg-blue-50/50 border-blue-100 p-2.5 space-y-1">
-                    <h5 className="text-xs font-semibold text-blue-800">Minimum Viable Test</h5>
-                    <p className="text-xs text-foreground">{playbook.mvt.coreAssumption}</p>
-                    <div className="flex flex-wrap gap-3 text-[10px] text-muted-foreground mt-1">
-                      <span>Type: <span className="font-medium capitalize">{playbook.mvt.testType.replace('_', ' ')}</span></span>
-                      {playbook.mvt.successThreshold && (
-                        <span className="text-green-700">Success: {playbook.mvt.successThreshold}</span>
-                      )}
-                      {playbook.mvt.failureThreshold && (
-                        <span className="text-red-700">Failure: {playbook.mvt.failureThreshold}</span>
-                      )}
+              return (
+                <div key={playbook.id} className="rounded-md border p-4 space-y-3">
+                  {/* Header */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <h4 className="text-sm font-semibold">{playbook.name}</h4>
+                      <span className="text-[10px] text-muted-foreground">v{playbook.version}</span>
                     </div>
+                    <Badge variant="outline" className="text-[10px] capitalize">
+                      {(playbook.status ?? '').replace('_', ' ')}
+                    </Badge>
                   </div>
-                )}
 
-                {/* Steps */}
-                {playbook.steps.length > 0 && (
-                  <div>
-                    <h5 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">Steps</h5>
-                    <ol className="space-y-2">
-                      {playbook.steps.map((step) => (
-                        <li key={step.stepNumber} className="flex gap-2 text-xs">
-                          <span className="flex-shrink-0 w-5 h-5 rounded-full bg-muted flex items-center justify-center text-[10px] font-semibold mt-0.5">
-                            {step.stepNumber}
-                          </span>
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-medium">{step.title}</span>
-                              <Badge variant="outline" className={`text-[9px] ${AUTOMATION_TIER_COLORS[step.automationTier] || ''}`}>
-                                {step.automationTier.replace('_', ' ')}
-                              </Badge>
-                            </div>
-                            <p className="text-muted-foreground mt-0.5">{step.description}</p>
-                            {step.estimatedDuration && (
-                              <span className="text-muted-foreground bg-muted px-1.5 py-0.5 rounded mt-0.5 inline-block">{step.estimatedDuration}</span>
-                            )}
-                          </div>
-                        </li>
-                      ))}
-                    </ol>
+                  {/* Summary bar */}
+                  <div className="flex flex-wrap gap-3 text-xs">
+                    {playbook.budgetCapUsd && (
+                      <span className="text-muted-foreground">Budget: <span className="font-medium text-foreground">${parseFloat(playbook.budgetCapUsd).toFixed(2)}</span></span>
+                    )}
+                    {playbook.timeBudgetDays != null && (
+                      <span className="text-muted-foreground">Time: <span className="font-medium text-foreground">{playbook.timeBudgetDays}d</span></span>
+                    )}
+                    {totalCost > 0 && (
+                      <span className="text-muted-foreground">Est. cost: <span className="font-medium text-foreground">${totalCost.toFixed(2)}</span></span>
+                    )}
+                    <span className="text-muted-foreground">
+                      Steps: <span className="font-medium text-green-700">{autoSteps.length} auto</span>
+                      {' / '}<span className="font-medium text-yellow-700">{semiSteps.length} semi</span>
+                      {' / '}<span className="font-medium text-gray-600">{manualSteps.length} manual</span>
+                    </span>
                   </div>
-                )}
 
-                {/* Approve / Reject buttons */}
-                {(playbook.status === 'draft' || playbook.status === 'pending_approval') && (
-                  <div className="flex gap-2 pt-1">
-                    <Button size="sm" disabled title="Playbook approval coming soon">Approve Playbook</Button>
-                    <Button size="sm" variant="destructive" disabled title="Playbook rejection coming soon">Reject Playbook</Button>
-                  </div>
-                )}
-              </div>
-            ))}
+                  {/* MVT */}
+                  {playbook.mvt && (
+                    <div className="rounded border bg-blue-50/50 border-blue-100 p-2.5 space-y-1">
+                      <h5 className="text-xs font-semibold text-blue-800">Minimum Viable Test</h5>
+                      <p className="text-xs text-foreground">{playbook.mvt.coreAssumption}</p>
+                      <div className="flex flex-wrap gap-3 text-[10px] text-muted-foreground mt-1">
+                        <span>Type: <span className="font-medium capitalize">{(playbook.mvt.testType ?? '').replace('_', ' ')}</span></span>
+                        {playbook.mvt.successThreshold && (
+                          <span className="text-green-700">Success: {playbook.mvt.successThreshold}</span>
+                        )}
+                        {playbook.mvt.failureThreshold && (
+                          <span className="text-red-700">Failure: {playbook.mvt.failureThreshold}</span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Steps table */}
+                  {playbook.steps.length > 0 && (
+                    <div className="overflow-x-auto">
+                      <table className="w-full min-w-[520px] text-xs border-collapse">
+                        <thead>
+                          <tr className="border-b text-left text-muted-foreground">
+                            <th className="py-1.5 pr-2 w-8">#</th>
+                            <th className="py-1.5 pr-2">Action</th>
+                            <th className="py-1.5 pr-2 w-20 text-center">Tier</th>
+                            <th className="py-1.5 pr-2 w-44">Tools</th>
+                            <th className="py-1.5 w-16 text-right">Cost</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {playbook.steps.map((step) => (
+                            <tr key={step.stepNumber} className="border-b border-dashed last:border-0 align-top">
+                              <td className="py-1.5 pr-2 text-muted-foreground font-mono">{step.stepNumber}</td>
+                              <td className="py-1.5 pr-2">
+                                <span className="font-medium">{step.title}</span>
+                              </td>
+                              <td className="py-1.5 pr-2 text-center">
+                                <Badge variant="outline" className={`text-[9px] ${AUTOMATION_TIER_COLORS[step.automationTier] || ''}`}>
+                                  {step.automationTier === 'full_auto' ? 'auto' : step.automationTier === 'semi_auto' ? 'semi' : 'manual'}
+                                </Badge>
+                              </td>
+                              <td className="py-1.5 pr-2 text-muted-foreground">
+                                {step.toolsRequired && step.toolsRequired.length > 0
+                                  ? step.toolsRequired.join(', ')
+                                  : '—'}
+                              </td>
+                              <td className="py-1.5 text-right font-mono">
+                                {step.estimatedCostUsd && parseFloat(step.estimatedCostUsd) > 0
+                                  ? `$${parseFloat(step.estimatedCostUsd).toFixed(2)}`
+                                  : '—'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {/* Approve / Reject buttons */}
+                  {(playbook.status === 'draft' || playbook.status === 'pending_approval') && (
+                    <div className="flex gap-2 pt-1">
+                      <Button size="sm" disabled title="Playbook approval coming soon">Approve Playbook</Button>
+                      <Button size="sm" variant="destructive" disabled title="Playbook rejection coming soon">Reject Playbook</Button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </CardContent>
         </Card>
       )}
@@ -1568,7 +2205,7 @@ export default function SubmissionDetailPage() {
             {/* Classification + Recommendation badges */}
             <div className="flex flex-wrap gap-2">
               <Badge className={`${CLASSIFICATION_COLORS[diagnosisData.classification] || 'bg-gray-100 text-gray-700'}`}>
-                {diagnosisData.classification.replace('_', ' ')}
+                {(diagnosisData.classification ?? '').replace('_', ' ')}
               </Badge>
               <Badge className={`${RECOMMENDATION_COLORS[diagnosisData.recommendation] || 'bg-gray-100 text-gray-700'}`}>
                 Rec: {diagnosisData.recommendation}
@@ -1623,11 +2260,11 @@ export default function SubmissionDetailPage() {
                   {diagnosisData.changeRequests.map((cr) => (
                     <div key={cr.id} className="flex items-start gap-2 text-xs rounded border p-2">
                       <Badge variant="outline" className="text-[10px] capitalize flex-shrink-0">
-                        {cr.changeType.replace('_', ' ')}
+                        {(cr.changeType ?? '').replace('_', ' ')}
                       </Badge>
                       <span className="flex-1">{cr.description}</span>
                       <Badge variant="outline" className="text-[10px] capitalize flex-shrink-0">
-                        {cr.status.replace('_', ' ')}
+                        {(cr.status ?? '').replace('_', ' ')}
                       </Badge>
                     </div>
                   ))}
@@ -1656,7 +2293,7 @@ export default function SubmissionDetailPage() {
                       {evt.phase}
                     </Badge>
                     <span className="flex-1 min-w-0">
-                      <span className="font-medium">{evt.eventType.replace('_', ' ')}</span>
+                      <span className="font-medium">{(evt.eventType ?? '').replace('_', ' ')}</span>
                       {evt.description && (
                         <span className="text-muted-foreground ml-1">— {evt.description}</span>
                       )}

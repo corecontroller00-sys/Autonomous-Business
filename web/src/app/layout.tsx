@@ -27,19 +27,31 @@ export default function RootLayout({
     <html lang="en">
       <body className={`${geistSans.variable} ${geistMono.variable} antialiased min-h-screen bg-background`}>
         <nav className="border-b bg-white">
-          <div className="max-w-6xl mx-auto px-4 h-14 flex items-center gap-6">
-            <span className="font-semibold text-sm">Idea Agent</span>
-            <Link href="/submit" className="text-sm text-muted-foreground hover:text-foreground transition-colors">
+          <div className="max-w-6xl mx-auto px-4 h-14 flex items-center gap-4 sm:gap-6 overflow-x-auto whitespace-nowrap">
+            <span className="font-semibold text-sm shrink-0">Idea Agent</span>
+            <Link href="/submit" className="text-sm text-muted-foreground hover:text-foreground transition-colors shrink-0 py-4">
               Submit Idea
             </Link>
-            <Link href="/dashboard" className="text-sm text-muted-foreground hover:text-foreground transition-colors">
+            <Link href="/dashboard" className="text-sm text-muted-foreground hover:text-foreground transition-colors shrink-0 py-4">
               Dashboard
             </Link>
-            <Link href="/approvals" className="text-sm text-muted-foreground hover:text-foreground transition-colors">
+            <Link href="/approvals" className="text-sm text-muted-foreground hover:text-foreground transition-colors shrink-0 py-4">
               Approvals
             </Link>
-            <Link href="/budget" className="text-sm text-muted-foreground hover:text-foreground transition-colors">
+            <Link href="/library" className="text-sm text-muted-foreground hover:text-foreground transition-colors shrink-0 py-4">
+              Library
+            </Link>
+            <Link href="/knowledge" className="text-sm text-muted-foreground hover:text-foreground transition-colors shrink-0 py-4">
+              Knowledge
+            </Link>
+            <Link href="/budget" className="text-sm text-muted-foreground hover:text-foreground transition-colors shrink-0 py-4">
               Budget
+            </Link>
+            <Link href="/health" className="text-sm text-muted-foreground hover:text-foreground transition-colors shrink-0 py-4">
+              Health
+            </Link>
+            <Link href="/help" className="text-sm text-muted-foreground hover:text-foreground transition-colors shrink-0 py-4">
+              Help
             </Link>
           </div>
         </nav>

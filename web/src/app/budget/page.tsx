@@ -172,7 +172,7 @@ export default function BudgetPage() {
           </Card>
 
           {/* Per-submission budget cards */}
-          <div className="grid gap-4">
+          <div className="grid grid-cols-1 gap-4">
             {entries.map(({ submission, budget }) => {
               const percent = spendPercent(
                 budget.totalSpendUsd,

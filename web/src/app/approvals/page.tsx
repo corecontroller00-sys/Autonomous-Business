@@ -10,6 +10,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 
 type GateType =
   | 'playbook_approval'
+  | 'revision_approval'
   | 'budget_authorization'
   | 'iteration_continuation'
   | 'abandon_confirmation'
@@ -23,12 +24,16 @@ interface ApprovalGate {
   status: string;
   expiresAt: string;
   createdAt: string;
+  submissionUrl: string | null;
+  sourceTitle: string | null;
+  sourceChannel: string | null;
 }
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const GATE_TYPE_LABELS: Record<GateType, string> = {
   playbook_approval: 'Playbook Approval',
+  revision_approval: 'Revision Approval',
   budget_authorization: 'Budget Authorization',
   iteration_continuation: 'Iteration Continuation',
   abandon_confirmation: 'Abandon Confirmation',
@@ -37,6 +42,7 @@ const GATE_TYPE_LABELS: Record<GateType, string> = {
 
 const GATE_TYPE_COLORS: Record<GateType, string> = {
   playbook_approval: 'bg-blue-100 text-blue-700 border-blue-200',
+  revision_approval: 'bg-cyan-100 text-cyan-700 border-cyan-200',
   budget_authorization: 'bg-amber-100 text-amber-700 border-amber-200',
   iteration_continuation: 'bg-purple-100 text-purple-700 border-purple-200',
   abandon_confirmation: 'bg-red-100 text-red-700 border-red-200',
@@ -45,6 +51,7 @@ const GATE_TYPE_COLORS: Record<GateType, string> = {
 
 const GATE_TYPE_ACCENT: Record<GateType, string> = {
   playbook_approval: 'border-l-blue-400',
+  revision_approval: 'border-l-cyan-400',
   budget_authorization: 'border-l-amber-400',
   iteration_continuation: 'border-l-purple-400',
   abandon_confirmation: 'border-l-red-400',
@@ -158,8 +165,13 @@ function GateCard({
                 href={`/submissions/${gate.submissionId}`}
                 className="hover:underline text-blue-600"
               >
-                Submission {gate.submissionId.slice(0, 8)}...
+                {gate.sourceTitle || `Submission ${gate.submissionId.slice(0, 8)}...`}
               </Link>
+              {gate.sourceChannel && (
+                <span className="text-xs text-muted-foreground font-normal ml-1.5">
+                  by {gate.sourceChannel}
+                </span>
+              )}
             </CardTitle>
           </div>
           <span className="text-xs text-muted-foreground whitespace-nowrap">
@@ -251,7 +263,7 @@ export default function ApprovalsPage() {
           No pending approval gates. All clear.
         </div>
       ) : (
-        <div className="grid gap-4">
+        <div className="grid grid-cols-1 gap-4">
           {gates.map((gate) => (
             <GateCard
               key={gate.id}
