@@ -21,21 +21,45 @@ try {
   const resultText = (typeof outer.result === 'string') ? outer.result : stdout;
 
   // Try direct parse first
+  let parsed;
   try {
-    const parsed = JSON.parse(resultText);
-    sourceMetadata = parsed.source_metadata || {};
-    extractedProcesses = parsed.processes || [];
+    parsed = JSON.parse(resultText);
   } catch {
-    // Fall back: strip markdown fences if LLM ignored instructions
+    // Fall back 1: strip markdown fences
     const fenceMatch = resultText.match(/```(?:json)?\n?([\s\S]+?)\n?```/);
     if (fenceMatch) {
-      const parsed = JSON.parse(fenceMatch[1]);
-      sourceMetadata = parsed.source_metadata || {};
-      extractedProcesses = parsed.processes || [];
-    } else {
+      try { parsed = JSON.parse(fenceMatch[1]); } catch {}
+    }
+    // Fall back 2: extract JSON object from text with preamble
+    // Find first { that looks like our expected JSON structure
+    if (!parsed) {
+      const jsonStart = resultText.indexOf('{"source_metadata"');
+      if (jsonStart >= 0) {
+        // Find matching closing brace by counting braces
+        let depth = 0;
+        let jsonEnd = -1;
+        for (let i = jsonStart; i < resultText.length; i++) {
+          if (resultText[i] === '{') depth++;
+          else if (resultText[i] === '}') { depth--; if (depth === 0) { jsonEnd = i + 1; break; } }
+        }
+        if (jsonEnd > jsonStart) {
+          try { parsed = JSON.parse(resultText.slice(jsonStart, jsonEnd)); } catch {}
+        }
+      }
+    }
+    // Fall back 3: find any top-level JSON object with source_metadata key
+    if (!parsed) {
+      const anyJsonMatch = resultText.match(/\{[\s\S]*"source_metadata"[\s\S]*"processes"[\s\S]*\}/);
+      if (anyJsonMatch) {
+        try { parsed = JSON.parse(anyJsonMatch[0]); } catch {}
+      }
+    }
+    if (!parsed) {
       throw new Error('Could not parse inner JSON from Claude result');
     }
   }
+  sourceMetadata = parsed.source_metadata || {};
+  extractedProcesses = parsed.processes || [];
 } catch (e) {
   throw new Error(`Claude output parse failed: ${e.message}. stdout (first 500): ${stdout.slice(0, 500)}`);
 }

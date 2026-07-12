@@ -1,0 +1,245 @@
+{
+  "name": "Claude Phase Runner",
+  "nodes": [
+    {
+      "id": "d0fc477f-2eaa-8df8-5827-3925780a48cc",
+      "name": "Webhook — Claude Phase",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ],
+      "webhookId": "ab0fe4ce-b017-0589-c67c-3287bc352375",
+      "parameters": {
+        "path": "claude-phase",
+        "httpMethod": "POST",
+        "responseMode": "onReceived",
+        "options": {}
+      }
+    },
+    {
+      "id": "66b2c5c2-6877-1d2e-1a20-f3a5ec4d5484",
+      "name": "Write Prompt File",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const fs = require('node:fs');\n\nconst body = $('Webhook — Claude Phase').first().json.body;\n\n// Sanitize fields that end up in the file path AND the SSH command line\nconst phase = String(body.phase || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '');\nconst runId = String(body.run_id || 'run').replace(/[^a-zA-Z0-9_-]/g, '');\nconst model = String(body.model || 'claude-sonnet-4-6').replace(/[^a-zA-Z0-9._-]/g, '');\n\nconst promptPath = '/data/shared/' + phase + '_prompt_' + runId + '.txt';\nfs.writeFileSync(promptPath, Buffer.from(body.prompt_base64 || '', 'base64'));\n\n// Pass all payload fields through for the SSH + parse + callback nodes\nreturn [{\n  json: {\n    ...body,\n    phase,\n    run_id: runId,\n    model,\n    max_turns: parseInt(body.max_turns, 10) || 5,\n    timeout_seconds: parseInt(body.timeout_seconds, 10) || 900,\n    prompt_path: promptPath,\n  },\n}];"
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "535424fa-5954-cbde-9a8f-4bcbdc218015",
+      "name": "SSH — Run Claude Phase",
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        680,
+        300
+      ],
+      "credentials": {
+        "sshPassword": {
+          "id": "9mMCPfH4EiQ4Ky5l",
+          "name": "SSH Password account"
+        }
+      },
+      "parameters": {
+        "command": "={{ \"& 'C:\\\\PROGRA~1\\\\Git\\\\bin\\\\bash.exe' '/c/scripts/claude-phase.sh' '/c/host-n8n-supabase/shared/\" + $json.phase + \"_prompt_\" + $json.run_id + \".txt' '\" + $json.max_turns + \"' '\" + $json.timeout_seconds + \"' '\" + $json.model + \"'\" }}",
+        "options": {}
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "2b2db70e-a4cf-377a-3f49-ac0d04088fce",
+      "name": "Parse Claude Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// Generalized Claude CLI output parser for all pipeline phases.\n//\n// Generalization of parse-claude-output.js (INGEST-specific). Pure function —\n// no n8n globals — so it is unit-testable with vitest and embeddable in an\n// n8n Code node (see the wrapper snippet at the bottom of this file).\n//\n// Input:  { stdout, exitCode, stderr, idPassthrough }\n//   stdout        — raw stdout from the SSH node running claude-*.sh\n//                   (Claude CLI --output-format json envelope, usually)\n//   exitCode      — SSH command exit code (124 = timeout)\n//   stderr        — raw stderr from the SSH node\n//   idPassthrough — object of ids (submission_id, process_id, ...) that must\n//                   survive to the callback unclobbered\n//\n// Success: { ...parsedResultObject, metadata: { total_cost_usd, model_version,\n//            duration_ms, num_turns }, ...idPassthrough }\n//   Parsed keys are spread at the TOP level (n8n lesson: never nest under a\n//   key). idPassthrough is spread LAST so parsed keys can never clobber ids.\n//\n// Failure: { error: true, error_message, raw_output_preview, ...idPassthrough }\n\n/**\n * Scan `text` from the first `{` and extract the first balanced top-level\n * JSON object, tracking string literals and escapes so braces inside strings\n * don't confuse the depth counter.\n *\n * Returns { json: string | null, truncated: boolean }.\n * `truncated` is true when an object was opened but never closed — a strong\n * signal that the Claude result text was cut off mid-JSON.\n */\nfunction extractBalancedObject(text) {\n  const start = text.indexOf('{');\n  if (start < 0) return { json: null, truncated: false };\n\n  let depth = 0;\n  let inString = false;\n  let escaped = false;\n\n  for (let i = start; i < text.length; i++) {\n    const ch = text[i];\n    if (inString) {\n      if (escaped) escaped = false;\n      else if (ch === '\\\\') escaped = true;\n      else if (ch === '\"') inString = false;\n      continue;\n    }\n    if (ch === '\"') inString = true;\n    else if (ch === '{') depth++;\n    else if (ch === '}') {\n      depth--;\n      if (depth === 0) return { json: text.slice(start, i + 1), truncated: false };\n    }\n  }\n\n  // Opened an object (or was mid-string) and hit end of text without closing.\n  return { json: null, truncated: true };\n}\n\n/**\n * Try to parse a JSON object out of Claude's result text using the fallback\n * strategies from the hardened INGEST parser (kept generic — no\n * phase-specific key regexes):\n *   1. direct JSON.parse\n *   2. strip markdown code fences (```json ... ```)\n *   3. brace-counting scan from the first `{`\n *\n * Returns { parsed: object } on success or { truncated: boolean } on failure.\n */\nfunction parseResultText(resultText) {\n  // Strategy 1: direct parse\n  try {\n    return { parsed: JSON.parse(resultText) };\n  } catch {\n    // fall through\n  }\n\n  // Strategy 2: markdown fence strip\n  const fenceMatch = resultText.match(/```(?:json)?\\s*\\n?([\\s\\S]+?)\\n?\\s*```/);\n  if (fenceMatch) {\n    try {\n      return { parsed: JSON.parse(fenceMatch[1]) };\n    } catch {\n      // fall through\n    }\n  }\n\n  // Strategy 3: balanced-brace scan from first `{` (handles preamble text)\n  const scan = extractBalancedObject(resultText);\n  if (scan.json != null) {\n    try {\n      return { parsed: JSON.parse(scan.json) };\n    } catch {\n      // fall through\n    }\n  }\n\n  return { truncated: scan.truncated };\n}\n\n/**\n * Parse the full output of a Claude CLI phase run.\n * See file header for the input/output contract.\n */\nfunction parseClaudePhaseOutput(input) {\n  const raw = input || {};\n  const idPassthrough = raw.idPassthrough || {};\n  const stdout = (raw.stdout || '').trim();\n  const stderr = (raw.stderr || '').trim();\n  const exitCode = raw.exitCode == null ? 0 : raw.exitCode;\n\n  const fail = (message) => ({\n    error: true,\n    error_message: message,\n    raw_output_preview: stdout.slice(0, 500),\n    ...idPassthrough,\n  });\n\n  // 1. Empty stdout — distinguish timeout (exit 124) from generic emptiness\n  if (!stdout) {\n    if (exitCode === 124) {\n      return fail('Claude CLI timed out (exit code 124) — empty stdout');\n    }\n    return fail(\n      `Empty stdout from Claude CLI (exit code ${exitCode})` +\n        (stderr ? `. stderr: ${stderr.slice(0, 300)}` : ''),\n    );\n  }\n\n  // 2. Non-zero exit code (SSH exit-code guard)\n  if (exitCode !== 0) {\n    return fail(\n      `Claude CLI failed with exit code ${exitCode}. ` +\n        `stderr: ${stderr.slice(0, 300)}. stdout: ${stdout.slice(0, 300)}`,\n    );\n  }\n\n  // 3. Unwrap the Claude CLI --output-format json envelope:\n  //    { type: 'result', result: '<text>', total_cost_usd, is_error, subtype, ... }\n  //    If stdout isn't the envelope (e.g. plain-text output mode), treat the\n  //    whole stdout as the result text.\n  let outer = null;\n  try {\n    outer = JSON.parse(stdout);\n  } catch {\n    outer = null;\n  }\n\n  const isEnvelope = outer != null && typeof outer === 'object' && !Array.isArray(outer);\n\n  const metadata = {\n    total_cost_usd: isEnvelope && outer.total_cost_usd != null ? outer.total_cost_usd : null,\n    model_version:\n      isEnvelope\n        ? outer.model ??\n          (outer.modelUsage && typeof outer.modelUsage === 'object'\n            ? Object.keys(outer.modelUsage)[0] ?? null\n            : null)\n        : null,\n    duration_ms: isEnvelope && outer.duration_ms != null ? outer.duration_ms : null,\n    num_turns: isEnvelope && outer.num_turns != null ? outer.num_turns : null,\n  };\n\n  // 4. Envelope-level errors\n  if (isEnvelope && outer.subtype === 'error_max_turns') {\n    return fail(\n      `Claude CLI hit max turns (subtype=error_max_turns, num_turns=${outer.num_turns ?? 'unknown'})`,\n    );\n  }\n  if (isEnvelope && outer.is_error) {\n    return fail(\n      `Claude CLI reported an error (is_error=true, subtype=${outer.subtype ?? 'unknown'}): ` +\n        `${typeof outer.result === 'string' ? outer.result.slice(0, 300) : ''}`,\n    );\n  }\n\n  const resultText =\n    isEnvelope && typeof outer.result === 'string' ? outer.result : stdout;\n\n  // 5. Parse the inner JSON with fallback strategies\n  const attempt = parseResultText(resultText);\n\n  if (!attempt.parsed) {\n    if (attempt.truncated) {\n      return fail(\n        'Claude result text appears truncated — JSON ends mid-object (unbalanced braces). ' +\n          'Likely output token limit hit.',\n      );\n    }\n    return fail('Could not parse JSON from Claude result text');\n  }\n\n  if (typeof attempt.parsed !== 'object' || Array.isArray(attempt.parsed)) {\n    return fail('Claude result parsed but is not a JSON object');\n  }\n\n  // 6. Success — parsed keys at TOP level, idPassthrough spread LAST so it\n  //    can never be clobbered by parsed keys.\n  return {\n    ...attempt.parsed,\n    metadata,\n    ...idPassthrough,\n  };\n}\n\n// Guarded so this file can be pasted verbatim into an n8n Code node\n// (where `module` is not defined) while remaining requireable in tests.\nif (typeof module !== 'undefined') {\n  module.exports = { parseClaudePhaseOutput, parseResultText, extractBalancedObject };\n}\n\n// ─── n8n Code-node wrapper ───\nconst ssh = $input.first().json;\nconst body = $('Webhook — Claude Phase').first().json.body;\nconst out = parseClaudePhaseOutput({\n  stdout: ssh.stdout,\n  exitCode: ssh.code,\n  stderr: ssh.stderr,\n  idPassthrough: { ...(body.id_passthrough || {}), run_id: body.run_id, phase: body.phase },\n});\nreturn [{ json: out }];"
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "f53578c7-b6b1-de80-df71-33e256078605",
+      "name": "HTTP — Callback to App",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1120,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Webhook — Claude Phase').first().json.body.callback_url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Callback-Secret",
+              "value": "={{ $('Webhook — Claude Phase').first().json.body.callback_secret }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "5a29cbef-b28c-e489-3475-e5259b478bd9",
+      "name": "HTTP — Log Run",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1340,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:3001/api/internal/n8n-runs",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Callback-Secret",
+              "value": "={{ $('Webhook — Claude Phase').first().json.body.callback_secret }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify(Object.assign({ workflow_name: 'Claude Phase Runner', workflow_id: $workflow.id, execution_id: String($execution.id), stage: $('Webhook — Claude Phase').first().json.body.phase, status: ($('Build Error Payload').isExecuted || $('Parse Claude Output').first().json.error) ? 'failed' : 'success' }, (($('Webhook — Claude Phase').first().json.body.id_passthrough || {}).submission_id || ($('Webhook — Claude Phase').first().json.body.id_passthrough || {}).submissionId) ? { submission_id: (($('Webhook — Claude Phase').first().json.body.id_passthrough || {}).submission_id || ($('Webhook — Claude Phase').first().json.body.id_passthrough || {}).submissionId) } : {}, $('Build Error Payload').isExecuted ? { error_message: String($('Build Error Payload').first().json.error_message || 'Workflow error').slice(0, 500) } : ($('Parse Claude Output').first().json.error ? { error_message: String($('Parse Claude Output').first().json.error_message || 'Parse error').slice(0, 500) } : {}), (!$('Build Error Payload').isExecuted && !$('Parse Claude Output').first().json.error && $('Parse Claude Output').first().json.metadata && $('Parse Claude Output').first().json.metadata.duration_ms != null) ? { duration_ms: $('Parse Claude Output').first().json.metadata.duration_ms } : {})) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "5be62865-ec6e-a465-ec29-77b874f6a5e9",
+      "name": "Build Error Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        560
+      ],
+      "parameters": {
+        "jsCode": "const body = $('Webhook — Claude Phase').first().json.body;\nconst item = $input.first().json || {};\nconst rawError = item.error;\nconst message =\n  typeof rawError === 'string' ? rawError :\n  (rawError && rawError.message) ? rawError.message :\n  (item.error_message || 'n8n workflow error (no detail available)');\n\nreturn [{\n  json: {\n    ...(body.id_passthrough || {}),\n    run_id: body.run_id,\n    phase: body.phase,\n    error: true,\n    error_message: String(message).slice(0, 500),\n  },\n}];"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook — Claude Phase": {
+      "main": [
+        [
+          {
+            "node": "Write Prompt File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Prompt File": {
+      "main": [
+        [
+          {
+            "node": "SSH — Run Claude Phase",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Error Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SSH — Run Claude Phase": {
+      "main": [
+        [
+          {
+            "node": "Parse Claude Output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Error Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Claude Output": {
+      "main": [
+        [
+          {
+            "node": "HTTP — Callback to App",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Error Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP — Callback to App": {
+      "main": [
+        [
+          {
+            "node": "HTTP — Log Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Error Payload": {
+      "main": [
+        [
+          {
+            "node": "HTTP — Callback to App",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

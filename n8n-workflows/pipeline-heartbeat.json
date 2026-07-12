@@ -1,0 +1,75 @@
+{
+  "name": "Pipeline Heartbeat",
+  "nodes": [
+    {
+      "id": "2acc62fc-b368-41ce-7507-97c4a244b6b0",
+      "name": "Schedule Trigger — Every 5 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "9101c910-3cd4-eddf-0eba-c269a145da72",
+      "name": "HTTP — Scheduler Tick",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        460,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:3001/api/scheduler/tick",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-Scheduler-Secret",
+              "value": "__SCHEDULER_SECRET__"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"trigger\":\"n8n_schedule\"}",
+        "options": {
+          "timeout": 60000
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Trigger — Every 5 Minutes": {
+      "main": [
+        [
+          {
+            "node": "HTTP — Scheduler Tick",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}
