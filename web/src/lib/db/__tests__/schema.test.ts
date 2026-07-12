@@ -29,16 +29,17 @@ describe('Drizzle schema smoke tests', () => {
     expect(values).toContain('rejected');
     expect(values).toContain('unprocessable');
     expect(values).toContain('failed');
-    expect(values).toHaveLength(16);
+    expect(values).toHaveLength(18);
   });
 
-  it('pipeline_stage enum has all 8 stages', () => {
+  it('pipeline_stage enum has all 9 stages', () => {
     const values = pipelineStageEnum.enumValues;
     expect(values).toEqual([
       'ingest',
       'analyze',
       'research',
       'synthesize',
+      'plan_revision',
       'execute',
       'monitor',
       'diagnose',
@@ -106,11 +107,12 @@ describe('Drizzle schema smoke tests', () => {
       'resolved',
       'unresolvable',
       'requires_experimentation',
+      'resolved_by_library',
     ]);
   });
 
-  it('gap_added_by enum has agent_2 and agent_7', () => {
-    expect(gapAddedByEnum.enumValues).toEqual(['agent_2', 'agent_7']);
+  it('gap_added_by enum has agent_2, agent_7, and importer', () => {
+    expect(gapAddedByEnum.enumValues).toEqual(['agent_2', 'agent_7', 'importer']);
   });
 
   it('idea_models table has Phase 02 analyze columns', () => {

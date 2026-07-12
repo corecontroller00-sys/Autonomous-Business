@@ -3,6 +3,9 @@
  *
  * These tests run against the real AutonomousBusiness database.
  * Each test uses a unique URL to avoid conflicts, and afterAll cleans up.
+ *
+ * Uses the v2 process-centric tables (processes + children); the v1
+ * idea_models cluster is deprecated and no longer exercised here.
  */
 
 import { describe, it, expect, afterAll } from 'vitest';
@@ -10,12 +13,12 @@ import { eq } from 'drizzle-orm';
 import { db } from '../connection';
 import {
   submissions,
-  ideaModels,
-  claimedProcessSteps,
-  claimedMetrics,
-  toolsMentioned,
-  assumptions,
-  categoryTags,
+  processes,
+  processSteps,
+  processTools,
+  processMetrics,
+  processAssumptions,
+  techniques,
   auditLog,
   apiCallsLog,
 } from '../schema';
@@ -26,15 +29,15 @@ import { logApiCall } from '@/lib/audit/api-cost';
 const TEST_URL = `https://www.youtube.com/watch?v=integration-${Date.now()}`;
 
 let testSubmissionId: string;
-let testIdeaModelId: string;
+let testProcessId: string;
 
 afterAll(async () => {
   if (!testSubmissionId) return;
   // Delete in dependency order (audit_log and api_calls_log have no cascade from submissions)
   await db.delete(auditLog).where(eq(auditLog.entityId, testSubmissionId));
   await db.delete(apiCallsLog).where(eq(apiCallsLog.submissionId, testSubmissionId));
-  // ideaModels cascades → claimedProcessSteps, claimedMetrics, toolsMentioned, assumptions, categoryTags
-  await db.delete(ideaModels).where(eq(ideaModels.submissionId, testSubmissionId));
+  // processes cascades → processSteps, processTools, processMetrics, processAssumptions, techniques
+  await db.delete(processes).where(eq(processes.submissionId, testSubmissionId));
   await db.delete(submissions).where(eq(submissions.id, testSubmissionId));
 });
 
@@ -53,72 +56,81 @@ describe('callback persistence — all child tables', () => {
     expect(sub.retryCount).toBe(0);
   });
 
-  it('persists an idea model with all child records', async () => {
-    const [idea] = await db
-      .insert(ideaModels)
+  it('persists a process with all child records', async () => {
+    const [proc] = await db
+      .insert(processes)
       .values({
         submissionId: testSubmissionId,
-        ideaNumber: 1,
-        totalIdeasInSource: 1,
+        processNumber: 1,
+        totalProcessesInSource: 1,
+        name: 'Build a freelance copywriting portfolio',
+        category: 'content_creation',
+        goal: 'Land the first three paying e-commerce clients',
+        depthScore: '0.85',
+        prerequisites: ['Basic copywriting skills'],
+        expectedOutcome: 'Three portfolio pieces published',
         sourceUrl: TEST_URL,
         sourceCreator: 'Test Channel',
-        businessModelType: 'service',
-        classificationConfidence: '0.85',
-        summary: 'A freelance copywriting service targeting e-commerce brands.',
-        timeSensitivity: 'evergreen',
       })
       .returning();
 
-    testIdeaModelId = idea.id;
+    testProcessId = proc.id;
 
-    await db.insert(claimedProcessSteps).values({
-      ideaModelId: idea.id,
+    await db.insert(processSteps).values({
+      processId: proc.id,
       stepNumber: 1,
-      description: 'Build a portfolio with three spec pieces',
-      category: 'content_creation',
+      title: 'Create spec pieces',
+      instruction: 'Build a portfolio with three spec pieces',
+      tips: ['Pick brands you already know'],
+      gotchas: ['Do not fake client relationships'],
       citationTimestampStart: '01:23',
       citationTimestampEnd: '01:45',
       citationQuote: 'Start by creating three portfolio pieces even if they are unpaid',
       confidence: '0.90',
     });
 
-    await db.insert(claimedMetrics).values({
-      ideaModelId: idea.id,
+    await db.insert(processMetrics).values({
+      processId: proc.id,
       metricName: 'monthly_revenue',
       value: '$5,000/month',
       citation: 'I was making five grand within 90 days',
     });
 
-    await db.insert(toolsMentioned).values({
-      ideaModelId: idea.id,
+    await db.insert(processTools).values({
+      processId: proc.id,
       toolName: 'Notion',
+      purpose: 'Client tracking',
+      isRequired: false,
     });
 
-    await db.insert(assumptions).values({
-      ideaModelId: idea.id,
+    await db.insert(processAssumptions).values({
+      processId: proc.id,
       statement: 'Clients will pay without a portfolio',
       riskLevel: 'high',
       yourContext: 'You may need low-rate starter projects first',
     });
 
-    await db.insert(categoryTags).values({
-      ideaModelId: idea.id,
-      tag: 'freelancing',
+    await db.insert(techniques).values({
+      processId: proc.id,
+      name: 'Spec work outreach',
+      description: 'Send unsolicited rewrites to target brands',
+      whenToUse: 'When you have zero social proof',
     });
 
     // Verify all 5 child tables
-    const [steps, metrics, tools, assump, tags] = await Promise.all([
-      db.select().from(claimedProcessSteps).where(eq(claimedProcessSteps.ideaModelId, idea.id)),
-      db.select().from(claimedMetrics).where(eq(claimedMetrics.ideaModelId, idea.id)),
-      db.select().from(toolsMentioned).where(eq(toolsMentioned.ideaModelId, idea.id)),
-      db.select().from(assumptions).where(eq(assumptions.ideaModelId, idea.id)),
-      db.select().from(categoryTags).where(eq(categoryTags.ideaModelId, idea.id)),
+    const [steps, metrics, tools, assump, techs] = await Promise.all([
+      db.select().from(processSteps).where(eq(processSteps.processId, proc.id)),
+      db.select().from(processMetrics).where(eq(processMetrics.processId, proc.id)),
+      db.select().from(processTools).where(eq(processTools.processId, proc.id)),
+      db.select().from(processAssumptions).where(eq(processAssumptions.processId, proc.id)),
+      db.select().from(techniques).where(eq(techniques.processId, proc.id)),
     ]);
 
     expect(steps).toHaveLength(1);
-    expect(steps[0].description).toBe('Build a portfolio with three spec pieces');
-    expect(steps[0].category).toBe('content_creation');
+    expect(steps[0].instruction).toBe('Build a portfolio with three spec pieces');
+    expect(steps[0].title).toBe('Create spec pieces');
     expect(steps[0].citationTimestampStart).toBe('01:23');
+    expect(steps[0].tips).toEqual(['Pick brands you already know']);
 
     expect(metrics).toHaveLength(1);
     expect(metrics[0].metricName).toBe('monthly_revenue');
@@ -126,101 +138,99 @@ describe('callback persistence — all child tables', () => {
 
     expect(tools).toHaveLength(1);
     expect(tools[0].toolName).toBe('Notion');
+    expect(tools[0].isRequired).toBe(false);
 
     expect(assump).toHaveLength(1);
     expect(assump[0].riskLevel).toBe('high');
     expect(assump[0].statement).toBe('Clients will pay without a portfolio');
 
-    expect(tags).toHaveLength(1);
-    expect(tags[0].tag).toBe('freelancing');
+    expect(techs).toHaveLength(1);
+    expect(techs[0].name).toBe('Spec work outreach');
   });
 
-  it('cascades deletion: removing idea_model removes all child records', async () => {
-    // Insert a temporary idea model to test cascade
-    const [tempIdea] = await db
-      .insert(ideaModels)
+  it('cascades deletion: removing a process removes all child records', async () => {
+    // Insert a temporary process to test cascade
+    const [tempProc] = await db
+      .insert(processes)
       .values({
         submissionId: testSubmissionId,
-        ideaNumber: 99,
-        totalIdeasInSource: 99,
-        sourceUrl: TEST_URL,
-        sourceCreator: 'Temp',
-        businessModelType: 'other',
-        classificationConfidence: '0.10',
-        summary: 'Temporary idea for cascade test',
+        processNumber: 99,
+        totalProcessesInSource: 99,
+        name: 'Temporary process for cascade test',
+        category: 'other',
+        goal: 'Verify ON DELETE CASCADE',
+        depthScore: '0.10',
       })
       .returning();
 
-    await db.insert(toolsMentioned).values({ ideaModelId: tempIdea.id, toolName: 'TempTool' });
+    await db.insert(processTools).values({ processId: tempProc.id, toolName: 'TempTool' });
 
-    // Delete the idea model
-    await db.delete(ideaModels).where(eq(ideaModels.id, tempIdea.id));
+    // Delete the process
+    await db.delete(processes).where(eq(processes.id, tempProc.id));
 
     // Child record should be gone
     const tools = await db
       .select()
-      .from(toolsMentioned)
-      .where(eq(toolsMentioned.ideaModelId, tempIdea.id));
+      .from(processTools)
+      .where(eq(processTools.processId, tempProc.id));
     expect(tools).toHaveLength(0);
   });
 });
 
-// ─── 8.1b: Multi-idea sequential numbering ────────────────────────────────────
+// ─── 8.1b: Multi-process sequential numbering ─────────────────────────────────
 
-describe('multi-idea submission — sequential idea_number', () => {
-  it('multiple idea models get correct idea_number and total_ideas_in_source', async () => {
-    // Insert two more idea models for the same submission
-    const [idea2] = await db
-      .insert(ideaModels)
+describe('multi-process submission — sequential process_number', () => {
+  it('multiple processes get correct process_number and total_processes_in_source', async () => {
+    // Insert two more processes for the same submission
+    const [proc2] = await db
+      .insert(processes)
       .values({
         submissionId: testSubmissionId,
-        ideaNumber: 2,
-        totalIdeasInSource: 3,
-        sourceUrl: TEST_URL,
-        sourceCreator: 'Test Channel',
-        businessModelType: 'saas',
-        classificationConfidence: '0.75',
-        summary: 'A SaaS tool for e-commerce merchants.',
+        processNumber: 2,
+        totalProcessesInSource: 3,
+        name: 'Price and package the service',
+        category: 'pricing',
+        goal: 'Set a retainer offer merchants accept',
+        depthScore: '0.75',
       })
       .returning();
 
-    const [idea3] = await db
-      .insert(ideaModels)
+    const [proc3] = await db
+      .insert(processes)
       .values({
         submissionId: testSubmissionId,
-        ideaNumber: 3,
-        totalIdeasInSource: 3,
-        sourceUrl: TEST_URL,
-        sourceCreator: 'Test Channel',
-        businessModelType: 'content_creator',
-        classificationConfidence: '0.65',
-        summary: 'A content creator monetizing via sponsorships.',
+        processNumber: 3,
+        totalProcessesInSource: 3,
+        name: 'Grow via sponsorships',
+        category: 'audience_building',
+        goal: 'Monetize the audience via sponsorships',
+        depthScore: '0.65',
       })
       .returning();
 
-    // Update the first idea's total to match
+    // Update the first process's total to match
     await db
-      .update(ideaModels)
-      .set({ totalIdeasInSource: 3 })
-      .where(eq(ideaModels.id, testIdeaModelId));
+      .update(processes)
+      .set({ totalProcessesInSource: 3 })
+      .where(eq(processes.id, testProcessId));
 
-    const allIdeas = await db
+    const allProcesses = await db
       .select()
-      .from(ideaModels)
-      .where(eq(ideaModels.submissionId, testSubmissionId))
-      .orderBy(ideaModels.ideaNumber);
+      .from(processes)
+      .where(eq(processes.submissionId, testSubmissionId))
+      .orderBy(processes.processNumber);
 
-    expect(allIdeas).toHaveLength(3);
-    expect(allIdeas[0].ideaNumber).toBe(1);
-    expect(allIdeas[1].ideaNumber).toBe(2);
-    expect(allIdeas[2].ideaNumber).toBe(3);
-    expect(allIdeas.every((i) => i.totalIdeasInSource === 3)).toBe(true);
-    expect(allIdeas[1].businessModelType).toBe('saas');
-    expect(allIdeas[2].businessModelType).toBe('content_creator');
+    expect(allProcesses).toHaveLength(3);
+    expect(allProcesses[0].processNumber).toBe(1);
+    expect(allProcesses[1].processNumber).toBe(2);
+    expect(allProcesses[2].processNumber).toBe(3);
+    expect(allProcesses.every((p) => p.totalProcessesInSource === 3)).toBe(true);
+    expect(allProcesses[1].category).toBe('pricing');
+    expect(allProcesses[2].category).toBe('audience_building');
 
-    // Cleanup extras (keep idea 1 for later tests)
-    await db.delete(ideaModels).where(eq(ideaModels.id, idea2.id));
-    await db.delete(ideaModels).where(eq(ideaModels.id, idea3.id));
+    // Cleanup extras (keep process 1 for later tests)
+    await db.delete(processes).where(eq(processes.id, proc2.id));
+    await db.delete(processes).where(eq(processes.id, proc3.id));
   });
 });
 
@@ -236,7 +246,7 @@ describe('audit log — status transitions', () => {
       actor: 'n8n',
       oldValue: { status: 'processing' },
       newValue: { status: 'ingested' },
-      metadata: { ideaCount: 1 },
+      metadata: { processCount: 1 },
     });
 
     const entries = await db
@@ -253,7 +263,7 @@ describe('audit log — status transitions', () => {
     expect(last.actor).toBe('n8n');
     expect(last.oldValue).toMatchObject({ status: 'processing' });
     expect(last.newValue).toMatchObject({ status: 'ingested' });
-    expect(last.metadata).toMatchObject({ ideaCount: 1 });
+    expect(last.metadata).toMatchObject({ processCount: 1 });
   });
 
   it('logs review decision transition', async () => {

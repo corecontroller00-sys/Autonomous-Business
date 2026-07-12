@@ -13,6 +13,7 @@ import {
   unique,
   uniqueIndex,
   index,
+  vector,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
@@ -25,6 +26,7 @@ export const submissionStatusEnum = pgEnum('submission_status', [
   'queued',
   'processing',
   'ingested',
+  'analyzed',
   'pending_review',
   'approved',
   'rejected',
@@ -32,6 +34,7 @@ export const submissionStatusEnum = pgEnum('submission_status', [
   'failed',
   'researched',
   'synthesized',
+  'planning',
   'executing',
   'monitoring',
   'diagnosed',
@@ -61,6 +64,7 @@ export const pipelineStageEnum = pgEnum('pipeline_stage', [
   'analyze',
   'research',
   'synthesize',
+  'plan_revision',
   'execute',
   'monitor',
   'diagnose',
@@ -89,11 +93,42 @@ export const gapStatusEnum = pgEnum('gap_status', [
   'resolved',
   'unresolvable',
   'requires_experimentation',
+  'resolved_by_library',
 ]);
 
 export const gapAddedByEnum = pgEnum('gap_added_by', [
   'agent_2',
   'agent_7',
+  'importer',
+]);
+
+// 3-bucket gap taxonomy (M3, ported from the Cowork gap-and-gatekeeping register):
+// - assumption: source was silent; we inferred
+// - open_question: only an SME/the creator can answer
+// - withheld: the source deliberately withheld or hid it (gatekeeping)
+export const gapTypeEnum = pgEnum('gap_type', [
+  'assumption',
+  'open_question',
+  'withheld',
+]);
+
+export const withheldTypeEnum = pgEnum('withheld_type', [
+  'verbal_withhold',
+  'visual_redaction',
+  'undemonstrated_claim',
+  'pointer_to_paid',
+]);
+
+export const gapImpactEnum = pgEnum('gap_impact', [
+  'blocking',
+  'degraded',
+  'cosmetic',
+]);
+
+export const gapRecommendationEnum = pgEnum('gap_recommendation', [
+  'seek_elsewhere',
+  'treat_as_incomplete',
+  'safe_to_skip',
 ]);
 
 export const playbookStatusEnum = pgEnum('playbook_status', ['draft', 'pending_approval', 'approved', 'rejected', 'superseded']);
@@ -101,7 +136,7 @@ export const executionStatusEnum = pgEnum('execution_status', ['pending', 'runni
 export const actionResultEnum = pgEnum('action_result', ['success', 'partial', 'failed', 'skipped', 'blocked']);
 export const automationTierEnum = pgEnum('automation_tier', ['full', 'semi', 'manual']);
 export const dataHandlingEnum = pgEnum('data_handling', ['none', 'public_only', 'pii_involved']);
-export const gateTypeEnum = pgEnum('gate_type', ['playbook_approval', 'budget_authorization', 'iteration_continuation', 'abandon_confirmation', 'threshold_extension']);
+export const gateTypeEnum = pgEnum('gate_type', ['playbook_approval', 'budget_authorization', 'iteration_continuation', 'abandon_confirmation', 'threshold_extension', 'revision_approval']);
 export const gateStatusEnum = pgEnum('gate_status', ['pending', 'approved', 'rejected', 'modified', 'expired']);
 export const experimentStatusEnum = pgEnum('experiment_status', ['running', 'completed', 'inconclusive']);
 export const coverageLevelEnum = pgEnum('coverage_level', ['full', 'partial', 'tangential', 'none']);
@@ -109,6 +144,43 @@ export const conflictResolutionEnum = pgEnum('conflict_resolution', ['a_b_test',
 export const diagnosisClassificationEnum = pgEnum('diagnosis_classification', ['working', 'partial', 'not_working', 'insufficient_data']);
 export const diagnosisRecommendationEnum = pgEnum('diagnosis_recommendation', ['tweak', 'pivot', 'research', 'abandon']);
 export const trendDirectionEnum = pgEnum('trend_direction', ['up', 'flat', 'down', 'insufficient_data']);
+
+// M4 Library core enums
+export const libraryProcessStatusEnum = pgEnum('library_process_status', [
+  'candidate',
+  'validated',
+  'proven',
+  'archived',
+]);
+
+export const libraryMatchStatusEnum = pgEnum('library_match_status', [
+  'suggested',
+  'accepted',
+  'rejected',
+  'applied',
+]);
+
+export const playbookStepSourceEnum = pgEnum('playbook_step_source', [
+  'source_video',
+  'library',
+  'research',
+  'synthesized',
+]);
+
+export const libraryPromotedByEnum = pgEnum('library_promoted_by', [
+  'human',
+  'auto',
+  'importer',
+]);
+
+export const projectStatusEnum = pgEnum('project_status', [
+  'active', 'paused', 'completed', 'abandoned',
+]);
+
+export const revisionStatusEnum = pgEnum('revision_status', [
+  'draft', 'planned', 'pending_approval', 'approved', 'deployed',
+  'active', 'completed', 'superseded', 'failed',
+]);
 
 // ============================================================================
 // Lookup Tables (with seed data embedded in migration — see drizzle/migrations)
@@ -133,6 +205,14 @@ export const submissionSources = pgTable('submission_sources', {
 });
 
 export const stepCategories = pgTable('step_categories', {
+  id: text('id').primaryKey(),
+  label: text('label').notNull(),
+  description: text('description'),
+  active: boolean('active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const businessFunctions = pgTable('business_functions', {
   id: text('id').primaryKey(),
   label: text('label').notNull(),
   description: text('description'),
@@ -234,6 +314,13 @@ export const processingLimits = pgTable(
   (table) => [unique('processing_limits_stage_unique').on(table.stage)],
 );
 
+// ─── v1 INGEST tables (idea-model-centric) ──────────────────────────────────
+// The v1 API routes and extraction schema were removed in M8. These tables are
+// retained only so historical rows stay queryable until the drop migration.
+// Tables in the cluster: ideaModels, claimedProcessSteps, claimedMetrics,
+// toolsMentioned, assumptions, categoryTags.
+
+/** @deprecated — dropped after first clean v3 pipeline run (M8 follow-up migration). Superseded by `processes`. */
 export const ideaModels = pgTable(
   'idea_models',
   {
@@ -283,6 +370,7 @@ export const ideaModels = pgTable(
   ],
 );
 
+/** @deprecated — dropped after first clean v3 pipeline run (M8 follow-up migration). Superseded by `processSteps`. */
 export const claimedProcessSteps = pgTable(
   'claimed_process_steps',
   {
@@ -311,6 +399,7 @@ export const claimedProcessSteps = pgTable(
   ],
 );
 
+/** @deprecated — dropped after first clean v3 pipeline run (M8 follow-up migration). Superseded by `processMetrics`. */
 export const claimedMetrics = pgTable(
   'claimed_metrics',
   {
@@ -329,6 +418,7 @@ export const claimedMetrics = pgTable(
   ],
 );
 
+/** @deprecated — dropped after first clean v3 pipeline run (M8 follow-up migration). Superseded by `processTools`. */
 export const toolsMentioned = pgTable(
   'tools_mentioned',
   {
@@ -344,6 +434,7 @@ export const toolsMentioned = pgTable(
   ],
 );
 
+/** @deprecated — dropped after first clean v3 pipeline run (M8 follow-up migration). Superseded by `processAssumptions`. */
 export const assumptions = pgTable(
   'assumptions',
   {
@@ -361,6 +452,7 @@ export const assumptions = pgTable(
   ],
 );
 
+/** @deprecated — dropped after first clean v3 pipeline run (M8 follow-up migration). Source-level tags now live on `sourceDocuments.categoryTags`. */
 export const categoryTags = pgTable(
   'category_tags',
   {
@@ -442,6 +534,13 @@ export const processSteps = pgTable(
     citationTimestampEnd: text('citation_timestamp_end'),
     citationQuote: text('citation_quote'),
     confidence: numeric('confidence', { precision: 3, scale: 2 }),
+    // Citation verification (M3, deterministic phase 1.5): the stored quote is
+    // mechanically re-checked against the transcript near the claimed
+    // timestamp. NULL = not yet verified.
+    citationVerified: boolean('citation_verified'),
+    citationMatchScore: numeric('citation_match_score', { precision: 3, scale: 2 }),
+    citationMatchedLine: text('citation_matched_line'),
+    citationVerifiedAt: timestamp('citation_verified_at', { withTimezone: true }),
   },
   (table) => [
     unique('process_steps_process_step_unique').on(table.processId, table.stepNumber),
@@ -570,8 +669,9 @@ export const gapReports = pgTable(
   {
     id: uuid('id').primaryKey().defaultRandom(),
     ideaModelId: uuid('idea_model_id')
-      .notNull()
       .references(() => ideaModels.id, { onDelete: 'cascade' }),
+    processId: uuid('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' }),
     frameworkVariant: text('framework_variant').notNull(),
     completenessScore: numeric('completeness_score', {
       precision: 3,
@@ -584,6 +684,7 @@ export const gapReports = pgTable(
   },
   (table) => [
     index('idx_gap_reports_idea_model').on(table.ideaModelId),
+    index('idx_gap_reports_process').on(table.processId),
     check(
       'completeness_score_range',
       sql`${table.completenessScore} BETWEEN 0.0 AND 1.0`,
@@ -604,6 +705,20 @@ export const gaps = pgTable(
     researchability: gapResearchabilityEnum('researchability').notNull(),
     status: gapStatusEnum('status').notNull().default('open'),
     addedBy: gapAddedByEnum('added_by').notNull().default('agent_2'),
+    // 3-bucket taxonomy (M3). Severity stays as the research-prioritization
+    // axis; the taxonomy is the remediation-routing axis. Existing rows
+    // backfill to 'open_question' (the safest neutral bucket).
+    gapType: gapTypeEnum('gap_type').notNull().default('open_question'),
+    // Only set when gapType='withheld'. Array because sources combine
+    // gatekeeping styles (e.g. "verbal-withhold / undemonstrated-claim").
+    withheldTypes: withheldTypeEnum('withheld_types').array(),
+    impact: gapImpactEnum('impact'),
+    recommendation: gapRecommendationEnum('recommendation'),
+    evidenceQuote: text('evidence_quote'),
+    evidenceTimestamp: text('evidence_timestamp'),
+    // Semantic-match embedding (M4 library matching). Nullable — computed
+    // lazily; NOT indexed (gap counts stay small, matches are per-gap lookups).
+    embedding: vector('embedding', { dimensions: 1024 }),
     addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
@@ -611,8 +726,14 @@ export const gaps = pgTable(
     index('idx_gaps_severity').on(table.severity),
     index('idx_gaps_status').on(table.status),
     index('idx_gaps_researchability').on(table.researchability),
+    index('idx_gaps_gap_type').on(table.gapType),
     check('gap_severity_range', sql`${table.severity} BETWEEN 1 AND 5`),
     check('gap_description_length', sql`char_length(${table.description}) <= 500`),
+    check('gap_evidence_quote_length', sql`char_length(${table.evidenceQuote}) <= 500`),
+    check(
+      'gap_withheld_types_only_for_withheld',
+      sql`${table.gapType} = 'withheld' OR ${table.withheldTypes} IS NULL`,
+    ),
   ],
 );
 
@@ -772,6 +893,10 @@ export const playbookSteps = pgTable(
     fallback: text('fallback'),
     dependencies: jsonb('dependencies').default([]),
     dataHandling: dataHandlingEnum('data_handling').default('none'),
+    // Provenance (M4 library): where this step came from and, when sourced
+    // from the library, which library process supplied it.
+    sourceType: playbookStepSourceEnum('source_type'),
+    libraryProcessId: uuid('library_process_id').references(() => libraryProcesses.id),
   },
   (table) => [
     unique('playbook_steps_playbook_step_unique').on(table.playbookId, table.stepNumber),
@@ -812,6 +937,8 @@ export const executionLogs = pgTable(
     playbookId: uuid('playbook_id')
       .notNull()
       .references(() => executionPlaybooks.id),
+    revisionId: uuid('revision_id')
+      .references(() => revisions.id),
     iterationNumber: integer('iteration_number').notNull().default(1),
     startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
     completedAt: timestamp('completed_at', { withTimezone: true }),
@@ -866,10 +993,18 @@ export const performanceReports = pgTable(
     observationWindow: jsonb('observation_window'),
     dataCompleteness: text('data_completeness').default('minimal'),
     classification: text('classification'),
+    // Idempotency key: the n8n phase run_id. Re-delivered callbacks for the
+    // same run conflict here instead of inserting a duplicate report.
+    // (Uniqueness is per-run, not per-execution-log — scheduled re-monitoring
+    // legitimately creates many reports per execution log.)
+    runId: text('run_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     index('idx_performance_reports_execution_log').on(table.executionLogId),
+    uniqueIndex('idx_performance_reports_run_id')
+      .on(table.runId)
+      .where(sql`run_id IS NOT NULL`),
   ],
 );
 
@@ -951,7 +1086,9 @@ export const diagnosisReports = pgTable(
   },
   (table) => [
     index('idx_diagnosis_reports_submission').on(table.submissionId),
-    index('idx_diagnosis_reports_performance_report').on(table.performanceReportId),
+    // One diagnosis per performance report — structural idempotency for the
+    // DIAGNOSE callback (re-delivery conflicts instead of duplicating).
+    uniqueIndex('idx_diagnosis_reports_performance_report').on(table.performanceReportId),
   ],
 );
 
@@ -1057,6 +1194,267 @@ export const approvalGates = pgTable(
 );
 
 // ============================================================================
+// Projects & Revisions
+// ============================================================================
+
+export const projects = pgTable(
+  'projects',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    submissionId: uuid('submission_id')
+      .notNull()
+      .references(() => submissions.id),
+    name: text('name').notNull(),
+    status: projectStatusEnum('status').notNull().default('active'),
+    currentRevisionId: uuid('current_revision_id'),
+    iterationCount: integer('iteration_count').notNull().default(0),
+    cumulativeSpendUsd: numeric('cumulative_spend_usd', { precision: 10, scale: 2 }).default('0'),
+    budgetCapUsd: numeric('budget_cap_usd', { precision: 10, scale: 2 }),
+    timeBudgetDays: integer('time_budget_days'),
+    maxIterations: integer('max_iterations').notNull().default(10),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('idx_projects_submission').on(table.submissionId),
+    index('idx_projects_status').on(table.status),
+  ],
+);
+
+export const revisions = pgTable(
+  'revisions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id),
+    playbookId: uuid('playbook_id')
+      .notNull()
+      .references(() => executionPlaybooks.id),
+    version: integer('version').notNull().default(1),
+    parentRevisionId: uuid('parent_revision_id'),
+    workflowJson: jsonb('workflow_json'),
+    n8nWorkflowId: text('n8n_workflow_id'),
+    status: revisionStatusEnum('status').notNull().default('draft'),
+    automationAssessment: jsonb('automation_assessment'),
+    changeSummary: text('change_summary'),
+    estimatedCostUsd: numeric('estimated_cost_usd', { precision: 10, scale: 2 }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    deployedAt: timestamp('deployed_at', { withTimezone: true }),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+  },
+  (table) => [
+    unique('revisions_project_version_unique').on(table.projectId, table.version),
+    index('idx_revisions_project').on(table.projectId),
+    index('idx_revisions_playbook').on(table.playbookId),
+    index('idx_revisions_status').on(table.status),
+  ],
+);
+
+export const toolRegistry = pgTable(
+  'tool_registry',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    toolName: text('tool_name').notNull(),
+    n8nNodeType: text('n8n_node_type').notNull(),
+    capabilities: jsonb('capabilities').notNull().default([]),
+    credentialKey: text('credential_key'),
+    description: text('description'),
+    configTemplate: jsonb('config_template'),
+    active: boolean('active').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique('tool_registry_name_unique').on(table.toolName),
+    index('idx_tool_registry_active').on(table.active),
+  ],
+);
+
+// ============================================================================
+// M4 Library Core Tables
+// ============================================================================
+
+/**
+ * Reusable process library: high-depth processes promoted from ingested
+ * sources, snapshotted so they stay usable even if the source is reprocessed.
+ */
+export const libraryProcesses = pgTable(
+  'library_processes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    sourceProcessId: uuid('source_process_id')
+      .notNull()
+      .references(() => processes.id),
+    sourceSubmissionId: uuid('source_submission_id')
+      .notNull()
+      .references(() => submissions.id),
+    name: text('name').notNull(),
+    summary: text('summary'),
+    category: text('category')
+      .notNull()
+      .references(() => stepCategories.id),
+    businessFunction: text('business_function')
+      .notNull()
+      .references(() => businessFunctions.id),
+    goal: text('goal').notNull(),
+    expectedOutcome: text('expected_outcome'),
+    prerequisites: jsonb('prerequisites'),
+    contentSnapshot: jsonb('content_snapshot').notNull(),
+    status: libraryProcessStatusEnum('status').notNull().default('candidate'),
+    depthScore: numeric('depth_score', { precision: 3, scale: 2 }).notNull(),
+    citationVerificationRate: numeric('citation_verification_rate', {
+      precision: 3,
+      scale: 2,
+    }),
+    executionEvidence: jsonb('execution_evidence').notNull().default([]),
+    timesSuggested: integer('times_suggested').notNull().default(0),
+    timesApplied: integer('times_applied').notNull().default(0),
+    timesSucceeded: integer('times_succeeded').notNull().default(0),
+    reusableWorkflowJson: jsonb('reusable_workflow_json'),
+    n8nWorkflowId: text('n8n_workflow_id'),
+    embedding: vector('embedding', { dimensions: 1024 }),
+    embeddingModel: text('embedding_model'),
+    embeddedAt: timestamp('embedded_at', { withTimezone: true }),
+    promotedBy: libraryPromotedByEnum('promoted_by').notNull(),
+    promotedAt: timestamp('promoted_at', { withTimezone: true }).notNull().defaultNow(),
+    curatorNotes: text('curator_notes'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique('library_processes_source_process_unique').on(table.sourceProcessId),
+    index('idx_library_business_function').on(table.businessFunction),
+    index('idx_library_status').on(table.status),
+    index('idx_library_embedding').using('hnsw', table.embedding.op('vector_cosine_ops')),
+    check('lp_depth_score_range', sql`${table.depthScore} BETWEEN 0.0 AND 1.0`),
+  ],
+);
+
+/** Suggested library processes for a gap (semantic match results + decisions). */
+export const gapLibraryMatches = pgTable(
+  'gap_library_matches',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    gapId: uuid('gap_id')
+      .notNull()
+      .references(() => gaps.id, { onDelete: 'cascade' }),
+    libraryProcessId: uuid('library_process_id')
+      .notNull()
+      .references(() => libraryProcesses.id),
+    similarity: numeric('similarity', { precision: 4, scale: 3 }).notNull(),
+    rank: integer('rank').notNull(),
+    fitScore: numeric('fit_score', { precision: 3, scale: 2 }),
+    fitAssessment: text('fit_assessment'),
+    fitVerdict: text('fit_verdict'),
+    status: libraryMatchStatusEnum('status').notNull().default('suggested'),
+    decidedBy: text('decided_by'),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    appliedPlaybookId: uuid('applied_playbook_id').references(() => executionPlaybooks.id),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique('gap_library_matches_gap_process_unique').on(table.gapId, table.libraryProcessId),
+    index('idx_gap_library_matches_gap').on(table.gapId),
+    index('idx_gap_library_matches_process').on(table.libraryProcessId),
+    index('idx_gap_library_matches_status').on(table.status),
+  ],
+);
+
+// ============================================================================
+// Workflow Process Designer (library process → n8n workflow generation)
+// ============================================================================
+
+/**
+ * One editable workflow spec per library process. The spec (structured JSON,
+ * see lib/workflow-designer/types.ts) compiles into a generation prompt;
+ * Claude returns import-ready n8n workflow JSON stored as workflow_artifacts.
+ * The compiled prompt is stashed under spec._lastCompiledPrompt at generate
+ * time so the artifact can record exactly what produced it.
+ */
+export const workflowSpecs = pgTable(
+  'workflow_specs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    libraryProcessId: uuid('library_process_id')
+      .notNull()
+      .references(() => libraryProcesses.id),
+    spec: jsonb('spec').notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedBy: text('updated_by'),
+  },
+  (table) => [
+    unique('workflow_specs_library_process_unique').on(table.libraryProcessId),
+  ],
+);
+
+/**
+ * Versioned generated n8n workflow JSON per spec. `validation` holds the
+ * local validateWorkflowJson results; `promptUsed` is the exact compiled
+ * prompt (reproducibility). Import to n8n is always inactive.
+ */
+export const workflowArtifacts = pgTable(
+  'workflow_artifacts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    specId: uuid('spec_id')
+      .notNull()
+      .references(() => workflowSpecs.id, { onDelete: 'cascade' }),
+    version: integer('version').notNull(),
+    workflowJson: jsonb('workflow_json').notNull(),
+    validation: jsonb('validation'),
+    promptUsed: text('prompt_used'),
+    n8nWorkflowId: text('n8n_workflow_id'),
+    importedAt: timestamp('imported_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique('workflow_artifacts_spec_version_unique').on(table.specId, table.version),
+    index('idx_workflow_artifacts_spec').on(table.specId),
+  ],
+);
+
+// ============================================================================
+// Knowledge Manager (custom collections over the process library)
+// ============================================================================
+
+/** User-created collections for grouping library processes in /knowledge. */
+export const knowledgeCollections = pgTable(
+  'knowledge_collections',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: text('name').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    // Case-insensitive unique name (functional index on lower(name))
+    uniqueIndex('knowledge_collections_name_lower_unique').on(sql`lower(${table.name})`),
+  ],
+);
+
+/** Membership rows: which library processes belong to which collection. */
+export const knowledgeCollectionItems = pgTable(
+  'knowledge_collection_items',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    collectionId: uuid('collection_id')
+      .notNull()
+      .references(() => knowledgeCollections.id, { onDelete: 'cascade' }),
+    libraryProcessId: uuid('library_process_id')
+      .notNull()
+      .references(() => libraryProcesses.id, { onDelete: 'cascade' }),
+    addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique('knowledge_collection_items_collection_process_unique').on(
+      table.collectionId,
+      table.libraryProcessId,
+    ),
+    index('idx_knowledge_collection_items_collection').on(table.collectionId),
+    index('idx_knowledge_collection_items_process').on(table.libraryProcessId),
+  ],
+);
+
+// ============================================================================
 // System-Wide Tables
 // ============================================================================
 
@@ -1139,6 +1537,111 @@ export const n8nWorkflowRuns = pgTable(
     index('idx_n8n_runs_execution').on(table.n8nExecutionId),
   ],
 );
+
+// ============================================================================
+// Scheduler / autonomy (M2+M7 — interval self-improvement loop)
+// ============================================================================
+
+export const autonomyLevelEnum = pgEnum('autonomy_level', ['manual', 'semi', 'full']);
+export const retroStatusEnum = pgEnum('retro_status', ['new', 'acknowledged', 'dismissed']);
+
+/** Key-value system settings: kill switch, defaults, last-run markers. */
+export const systemSettings = pgTable('system_settings', {
+  key: text('key').primaryKey(),
+  value: jsonb('value').notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedBy: text('updated_by'),
+});
+
+/** One row per scheduler tick (heartbeat observability + digest source). */
+export const schedulerRuns = pgTable(
+  'scheduler_runs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+    trigger: text('trigger').notNull().default('n8n_schedule'),
+    tasksRun: jsonb('tasks_run'),
+    errors: jsonb('errors'),
+  },
+  (table) => [index('idx_scheduler_runs_started').on(table.startedAt)],
+);
+
+/** Autonomy policy: one global row (submissionId NULL) + per-submission overrides. */
+export const autonomyPolicies = pgTable(
+  'autonomy_policies',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    submissionId: uuid('submission_id').references(() => submissions.id, {
+      onDelete: 'cascade',
+    }),
+    autonomyLevel: autonomyLevelEnum('autonomy_level').notNull().default('manual'),
+    maxAutoIterationCostUsd: numeric('max_auto_iteration_cost_usd', {
+      precision: 10,
+      scale: 2,
+    }).default('50'),
+    minBudgetRemainingUsd: numeric('min_budget_remaining_usd', {
+      precision: 10,
+      scale: 2,
+    }).default('25'),
+    maxAutoApprovalsPerDay: integer('max_auto_approvals_per_day').notNull().default(10),
+    active: boolean('active').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex('idx_autonomy_policies_submission').on(table.submissionId)],
+);
+
+/** Re-observation cadence per execution log (MONITOR runs on intervals). */
+export const monitoringSchedules = pgTable(
+  'monitoring_schedules',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    submissionId: uuid('submission_id')
+      .notNull()
+      .references(() => submissions.id, { onDelete: 'cascade' }),
+    executionLogId: uuid('execution_log_id')
+      .notNull()
+      .references(() => executionLogs.id, { onDelete: 'cascade' }),
+    intervalHours: integer('interval_hours').notNull().default(24),
+    nextRunAt: timestamp('next_run_at', { withTimezone: true }).notNull(),
+    lastReportId: uuid('last_report_id').references(() => performanceReports.id),
+    observationCount: integer('observation_count').notNull().default(0),
+    maxObservations: integer('max_observations').notNull().default(10),
+    diagnosePolicy: text('diagnose_policy').notNull().default('on_decline_or_final'),
+    active: boolean('active').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('idx_monitoring_schedules_execlog').on(table.executionLogId),
+    index('idx_monitoring_schedules_due').on(table.active, table.nextRunAt),
+  ],
+);
+
+/** Daily pipeline health metrics snapshot (meta self-assessment). */
+export const pipelineHealthSnapshots = pgTable(
+  'pipeline_health_snapshots',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    periodStart: timestamp('period_start', { withTimezone: true }).notNull(),
+    periodEnd: timestamp('period_end', { withTimezone: true }).notNull(),
+    metrics: jsonb('metrics').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('idx_health_snapshots_period').on(table.periodEnd)],
+);
+
+/** Weekly LLM pipeline retrospective — suggestions surfaced, never auto-applied. */
+export const pipelineRetrospectives = pgTable('pipeline_retrospectives', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  periodStart: timestamp('period_start', { withTimezone: true }).notNull(),
+  periodEnd: timestamp('period_end', { withTimezone: true }).notNull(),
+  summary: text('summary'),
+  suggestions: jsonb('suggestions'),
+  modelMetadata: jsonb('model_metadata'),
+  status: retroStatusEnum('status').notNull().default('new'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
 
 // ============================================================================
 // TypeScript types (inferred from Drizzle schema)
@@ -1238,3 +1741,31 @@ export type IdeaIteration = typeof ideaIterations.$inferSelect;
 export type IdeaIterationInsert = typeof ideaIterations.$inferInsert;
 export type ApprovalGate = typeof approvalGates.$inferSelect;
 export type ApprovalGateInsert = typeof approvalGates.$inferInsert;
+// Scheduler / autonomy types (M2+M7)
+export type SystemSetting = typeof systemSettings.$inferSelect;
+export type SchedulerRun = typeof schedulerRuns.$inferSelect;
+export type SchedulerRunInsert = typeof schedulerRuns.$inferInsert;
+export type AutonomyPolicy = typeof autonomyPolicies.$inferSelect;
+export type AutonomyPolicyInsert = typeof autonomyPolicies.$inferInsert;
+export type MonitoringSchedule = typeof monitoringSchedules.$inferSelect;
+export type MonitoringScheduleInsert = typeof monitoringSchedules.$inferInsert;
+export type PipelineHealthSnapshot = typeof pipelineHealthSnapshots.$inferSelect;
+export type PipelineRetrospective = typeof pipelineRetrospectives.$inferSelect;
+// M4 Library core types
+export type BusinessFunction = typeof businessFunctions.$inferSelect;
+export type BusinessFunctionInsert = typeof businessFunctions.$inferInsert;
+export type LibraryProcess = typeof libraryProcesses.$inferSelect;
+export type LibraryProcessInsert = typeof libraryProcesses.$inferInsert;
+export type GapLibraryMatch = typeof gapLibraryMatches.$inferSelect;
+export type GapLibraryMatchInsert = typeof gapLibraryMatches.$inferInsert;
+// Workflow Process Designer types ("Row" suffix avoids clashing with the
+// domain WorkflowSpec type in lib/workflow-designer/types.ts)
+export type WorkflowSpecRow = typeof workflowSpecs.$inferSelect;
+export type WorkflowSpecRowInsert = typeof workflowSpecs.$inferInsert;
+export type WorkflowArtifactRow = typeof workflowArtifacts.$inferSelect;
+export type WorkflowArtifactRowInsert = typeof workflowArtifacts.$inferInsert;
+// Knowledge Manager types
+export type KnowledgeCollection = typeof knowledgeCollections.$inferSelect;
+export type KnowledgeCollectionInsert = typeof knowledgeCollections.$inferInsert;
+export type KnowledgeCollectionItem = typeof knowledgeCollectionItems.$inferSelect;
+export type KnowledgeCollectionItemInsert = typeof knowledgeCollectionItems.$inferInsert;
